@@ -1,0 +1,19 @@
+<resources>
+    <style name="Ledger" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#14634F</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">#FAF9F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <item type="id" name="toggle_amounts" />
+    <item type="id" name="month" />
+    <item type="id" name="transactions" />
+    <item type="id" name="title" />
+    <item type="id" name="amount" />
+    <item type="id" name="time" />
+</resources>

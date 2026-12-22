@@ -73,7 +73,7 @@ interaction or a page layout to a profession. When the signed host requests a ne
 `prompt` and the onboarding instructions separately. Only an explicit boolean `capabilities.publicImageSearch` set to `true` in that event permits public image search. The model can request a generic subject, inspect
 the thumbnails and pick none. Use only the supplied image references. Keep the photo credits with
 the output. If no suitable asset is available, use the actual text and controls without placeholder
-art. The generated RN code makes no network requests.
+art. Use actual system APIs and services under the current permissions. Handle refused access.
 Use `state` for previous answers. Preview locally and call `save({...state, lastAnswer: {question, answer}})`
 only on explicit confirmation, and `enter()` only when the owner chooses to use Home.
 Keep secrets, image data and search history out of the answers.
@@ -93,7 +93,8 @@ The worker generates a whole `src/livehome/GeneratedDesktop.tsx`, validates and 
 enables the RN Home host and calls `onboarding/live-enter` only after a committed cut. Without an
 answer, skipping opens the default Home. Use `content call --uri content://org.agentos.agent.home --method status --arg '{}'`
 to check the current mode. The generated program uses the classic RN host with a revision-bound
-local data store. The app drawer offers a return to native Home. The experimental workflow has
+local data store. Read `DesktopProps` for launcher APIs, installed apps, shortcuts and wallpaper.
+The app drawer offers a return to native Home. The experimental workflow has
 no external query for arbitrary custom per-program data.
 The full AVD entry point and recovery steps are in system/assistant/tests/live-onboard-avd/README.md.
 The developer machine still builds and signs code. This workflow is not part of every system image.

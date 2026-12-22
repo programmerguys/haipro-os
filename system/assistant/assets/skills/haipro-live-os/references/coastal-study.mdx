@@ -1,0 +1,128 @@
+export function Artwork({progress=0}={}) {
+  const skyY=224+progress*72
+  return (
+    <Svg width="100%" height="100%" viewBox="0 -102 400 592" preserveAspectRatio="xMidYMax slice">
+      <Defs>
+        <LinearGradient id="air" x1="0%" y1="0%" x2="0%" y2="100%">
+          <Stop offset="0" stopColor="#A4D7D8"/>
+          <Stop offset="33%" stopColor="#D6E7DC"/>
+          <Stop offset="74%" stopColor="#FFD8AE"/>
+          <Stop offset="1" stopColor="#F1997C"/>
+        </LinearGradient>
+        <LinearGradient id="water" x1="0%" y1="0%" x2="0%" y2="100%">
+          <Stop offset="0" stopColor="#5C9DA0"/>
+          <Stop offset="28%" stopColor="#266879"/>
+          <Stop offset="70%" stopColor="#113B50"/>
+          <Stop offset="1" stopColor="#0D2D3E"/>
+        </LinearGradient>
+        <RadialGradient id="glow" cx=".5" cy=".5" rx=".5" ry=".5">
+          <Stop offset="0" stopColor="#FFFADC" stopOpacity={.95}/>
+          <Stop offset="1" stopColor="#FFB978" stopOpacity={0}/>
+        </RadialGradient>
+        <LinearGradient id="face" x1="0%" y1="0%" x2="100%" y2="40%">
+          <Stop offset="0" stopColor="#FFFEE2"/>
+          <Stop offset="48%" stopColor="#FAD8AA"/>
+          <Stop offset="49%" stopColor="#E5A184"/>
+          <Stop offset="1" stopColor="#A66055"/>
+        </LinearGradient>
+      </Defs>
+      <Rect y={-102} width={400} height={416} fill="url(#air)"/>
+      <Circle cx={124} cy={skyY} r={123} fill="url(#glow)"/>
+      <Circle cx={124} cy={skyY} r={51} fill="#FFF5CE"/>
+      <Path d="M0 149L48 148Q61 135 84 139Q96 129 120 142L152 145L70 152L0 153ZM235 113L275 108Q289 94 312 100Q334 84 355 103L402 98V108L308 114Z" fill="#FFFBEC" opacity={.5}/>
+      <Path d="M0 162L102 158L54 163ZM272 126L404 114L340 124Z" fill="#FFFFF0" opacity={.7}/>
+      <Path d="M-2 243L19 248L47 263L73 266L95 273L150 280L198 292L-2 300Z" fill="#C58075"/>
+      <Path d="M-2 257L32 263L54 270L85 275L118 286L184 293L0 302Z" fill="#8B7071"/>
+      <Path d="M0 275L40 281L86 293H0Z" fill="#4F6168"/>
+      <Rect y={292} width={400} height={198} fill="url(#water)"/>
+      <Path d="M0 292H280L0 295ZM49 299L198 298L105 300ZM151 303H231L199 305Z" fill="#E5DEBB"/>
+      {Array.from({length:21},(_,i)=><Path key={i} d={'M'+(120+12*Math.sin(i*19)-27*(1-i/25))+' '+(294+i*2.7+i*i*.095)+' l'+(11+Math.abs(40*Math.cos(i*3.77))*(1-i/23))+' 0'} stroke={i%4===0?'#FFDE96':'#FFF5C7'} strokeOpacity={.92-i*.032} strokeWidth={i%3===0?2.3:1.2} strokeLinecap="round"/>)}
+      <Path d="M0 309L61 306L80 309L41 309ZM190 323Q221 318 249 321L226 325ZM-4 354L70 347L45 353L66 354L0 357ZM68 383L182 379L145 384ZM183 359L258 349L211 357Z" fill="#99C7C3" opacity={.58}/>
+      <Path d="M0 323Q41 315 93 319M183 299Q211 298 245 301M19 371Q48 366 99 371M165 395Q230 380 261 385M0 409L65 401L98 405" fill="none" stroke="#84B1B2" strokeWidth={1.4} opacity={.5}/>
+      <Path d="M308 139V153" stroke="#203E50" strokeWidth={1.8}/>
+      <Circle cx={308} cy={137} r={2.5} fill="#C75037"/>
+      <Path d="M292 169L308 151L324 169ZM293 191H323L330 197L322 201H294L286 197Z" fill="#193E50"/>
+      <Path d="M294 169H322V190H294Z" fill="#F9BD66" stroke="#263E4A" strokeWidth={3}/>
+      <Path d="M303 170V190M314 170V190M287 195V185H329V195M292 185V195M324 185V195" fill="none" stroke="#1F3748" strokeWidth={1.9}/>
+      <Path d="M295 201L321 201L332 287L280 288Z" fill="url(#face)"/>
+      <Path d="M292 218H323L326 239H288ZM286 257H328L330 277H283Z" fill="#E85837"/>
+      <Path d="M313 201H321L333 288H319Z" fill="#642D35" opacity={.43}/>
+      <Path d="M300 205H305V213H300ZM296 243H302V253H296ZM303 284V273Q307 264 311 273V284Z" fill="#283C4A"/>
+      <Path d="M323 265H367V287H323Z" fill="#FBD3A0"/>
+      <Path d="M322 264L335 250H362L373 265Z" fill="#BC4437"/>
+      <Path d="M337 267V284M357 268V276" stroke="#263F4E" strokeWidth={6}/>
+      <Path d="M400 257L369 271L346 274L331 282L298 278L266 289L247 307L227 316L224 329L180 344H400Z" fill="#213F50"/>
+      <Path d="M260 294L293 281L330 285L319 292L298 290L271 306L247 321L253 307Z" fill="#B26957"/>
+      <Path d="M344 291L391 267L372 294L327 321L307 328L324 307Z" fill="#395765"/>
+      <Path d="M400 309L364 329L338 334L302 348L260 349L203 369L159 379L188 387L269 390L400 406Z" fill="#103446"/>
+      <Path d="M202 324Q233 322 262 335L245 333L201 336L184 340L218 342L227 346L187 345M149 373L182 366L206 368L168 377L193 377L207 380L173 380" fill="none" stroke="#DFEEDE" strokeWidth={2.4} opacity={.72}/>
+      <Path d="M58 334H87L81 339H63Z" fill="#102C3E"/>
+      <Path d="M74 303V334" stroke="#273E46" strokeWidth={1.4}/>
+      <Path d="M72 304L71 331L58 331Q69 316 72 304Z" fill="#FFEAC0"/>
+      <Path d="M76 310Q83 319 84 331H76Z" fill="#F29969"/>
+      <Path d="M57 341H93M64 345H80M67 349H76" stroke="#B6BBB0" strokeWidth={1.1} strokeLinecap="round"/>
+      <Path d="M400 348L337 372L303 367L265 389L212 399L184 427L0 470V490H400Z" fill="#0D2D3E"/>
+      <Path d="M0 387L19 391L47 403L64 404L89 421L155 447L195 478L0 481Z" fill="#0D2D3E"/>
+      <Path d="M94 406Q135 399 181 404L128 407ZM205 392L257 389L221 394ZM119 418L178 414L152 420ZM29 430L92 431L72 434Z" fill="#22526A" opacity=".62"/>
+      <Path d="M168 168Q181 165 190 175Q192 166 207 161M214 194Q222 192 228 198Q232 191 241 191M195 142Q201 140 206 145Q209 139 215 138" stroke="#254654" strokeWidth={2.1} fill="none" strokeLinecap="round"/>
+    </Svg>
+  )
+}
+
+export function usePage(props) {
+  const [duration,setDuration]=useState(25)
+  const timer=useElapsed(duration*60)
+  const switchTo=(n=25)=>{timer.reset();setDuration(n)}
+  const done=timer.remaining===0
+  const toggle=()=>{if(done){timer.start()}else{timer.toggle()}}
+  return {duration,switchTo,timer,done,toggle,progress:timer.elapsed/(60*duration)}
+}
+
+<Canvas theme="light" top={props.topInset} bottom={props.bottomInset} style={{backgroundColor:'#0D2D3E'}}>
+  <View pointerEvents="none" style={{position:'absolute',top:0,left:0,right:0,height:'66%'}}>
+    <Artwork progress={ui.progress}/>
+  </View>
+  <Stack spread style={{flex:1,paddingHorizontal:24,paddingBottom:12,paddingTop:4}}>
+    <Row spread align="center">
+      <Now size={48} color="#153D49"/>
+      <Now date size={16} color="#204751"/>
+    </Row>
+    <Stack gap={15}>
+      <Row spread>
+        <Row gap={9}>
+          <Svg width={24} height={24} viewBox="0 0 24 24">
+            <Path d="M12 6Q7 2 2 4V19Q8 17 12 21Q17 17 22 19V4Q17 2 12 6V21" fill="none" stroke="#FFCE99" strokeWidth={1.8} strokeLinejoin="round"/>
+          </Svg>
+          <Ink size={20} weight="medium" color="#FFEFDC">{ui.done?'读完一节':'海岸阅读'}</Ink>
+        </Row>
+        <Row gap={3}>
+          {[15,25,45].map(m=><Pressable key={m} disabled={ui.timer.running} onPress={()=>ui.switchTo(m)} accessibilityLabel={m+' 分钟'} style={{height:46,width:48,justifyContent:'center',alignItems:'center'}}><View style={{backgroundColor:m===ui.duration?'#FFDEB6':'#0D2D3E',overflow:'hidden',borderRadius:17,paddingHorizontal:11,paddingVertical:6}}><Ink size={16} weight="medium" color={m===ui.duration?'#183848':'#B7D1D5'}>{m}</Ink></View></Pressable>)}
+        </Row>
+      </Row>
+      <Row spread wrap={false}>
+        <Ink size={74} color="#FAF8EA">{clock(ui.timer.remaining)}</Ink>
+        <Row gap={10} wrap={false}>
+          <Pressable onPress={ui.timer.reset} accessibilityLabel="重置" style={({pressed})=>({width:46,height:48,alignItems:'center',justifyContent:'center',opacity:pressed ? .45 : 1})}>
+            <Svg width={30} height={30} viewBox="0 0 30 30">
+              <Path d="M6 11A10 10 0 1 1 5 18M5 5V12H12" stroke="#D7E7DD" strokeWidth={2} fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+            </Svg>
+          </Pressable>
+          <Pressable onPress={ui.toggle} accessibilityLabel={ui.timer.running?'暂停':'开始阅读'} style={({pressed})=>({width:70,height:70,alignItems:'center',justifyContent:'center',borderRadius:35,backgroundColor:pressed?'#FFBD86':'#FF9469'})}>
+            <Svg width={36} height={36} viewBox="0 0 36 36">
+              <Path d={ui.timer.running?'M9 7H15V29H9ZM21 7H27V29H21Z':'M11 5L31 18L11 31Z'} fill="#103241"/>
+            </Svg>
+          </Pressable>
+        </Row>
+      </Row>
+      <View style={{height:3,backgroundColor:'#315061',borderRadius:3}}>
+        <View style={{height:3,width:`${ui.progress*100}%`,backgroundColor:'#FFB384'}}/>
+      </View>
+      <Row spread style={{paddingTop:16}}>
+        <props.Shortcut id="com.android.deskclock" label="时钟" size={44} tone="light"/>
+        <props.Shortcut id="com.android.calendar" label="日历" size={44} tone="light"/>
+        <props.Shortcut id="com.android.settings" label="设置" size={44} tone="light"/>
+        <AppMenu size={44} tone="light" onPress={props.openAllApps}/>
+      </Row>
+    </Stack>
+  </Stack>
+</Canvas>

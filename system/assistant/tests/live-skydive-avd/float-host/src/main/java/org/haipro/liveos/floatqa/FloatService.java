@@ -1,0 +1,890 @@
+package org.haipro.liveos.floatqa;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Outline;
+import android.graphics.Rect;
+import android.graphics.Insets;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.WindowManager.LayoutParams;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import com.facebook.react.bridge.JSBundleLoader;
+import com.facebook.react.bridge.JSBundleLoaderDelegate;
+import com.facebook.react.interfaces.TaskInterface;
+import com.facebook.react.runtime.ReactHostImpl;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import com.facebook.react.ReactHost;
+import com.facebook.react.interfaces.fabric.ReactSurface;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.StringJoiner;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** One foreground QA session, without a background Activity or a full-screen touch shield. */
+public final class FloatService extends Service {
+    private static final long SESSION_MS = 120_000, LOAD_MS = 15_000;
+    private static final int TYPE = LayoutParams.TYPE_APPLICATION_OVERLAY;
+    private static final int FLAGS = LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL |
+            LayoutParams.FLAG_HARDWARE_ACCELERATED | LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private FloatApp app;
+    private Context display;
+    private WindowManager windows;
+    private KeyguardManager lock;
+    private ReactHost host;
+    private ReactSurface surface;
+    private FrameLayout root;
+    private LayoutParams panel;
+    private PhaseView phase;
+    private LayerHandle handle;
+    private View tint;
+    private volatile boolean expanded = true;
+    private ValueAnimator transition;
+    private int handleY;
+    private final List<ButtonPlacement.Box> targets = new ArrayList<>();
+    private final List<TriggerButton> buttons = new ArrayList<>();
+    private boolean multiple;
+    private boolean interactiveTurns;
+    private boolean pendingEntryReady;
+    private final java.util.ArrayDeque<String> selections = new java.util.ArrayDeque<>();
+
+    private volatile int selection = -1;
+    private volatile int placementVersion;
+    private volatile int viewportDp;
+    private int panelTop;
+    private int panelSlot = -1;
+    private View cover;
+    private long opened;
+    private TaskInterface<Boolean> splitLoad;
+    private String lastPhase = "";
+    private volatile String digest = "";
+    private long expires, loadingUntil, layoutVersion;
+    volatile long revision;
+    private volatile boolean stopped;
+    private boolean registered;
+    private FastLane fast;
+    private int openedMask;
+    private long program;
+    private long measuredProgram = -1;
+    private int measuredSlot = -1;
+    private String pendingTree;
+    private long pendingBatch;
+
+
+    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { shutdown("SCREEN_OFF"); }
+    };
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+    @Override public void onCreate() {
+        super.onCreate();
+        app = (FloatApp)getApplication();
+        app.current = this;
+        expires = SystemClock.elapsedRealtime() + SESSION_MS;
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel("float", "短时悬浮实验",
+                NotificationManager.IMPORTANCE_LOW));
+        startForeground(1, new Notification.Builder(this, "float")
+            .setContentTitle("LiveOS · 悬浮交互").setContentText("本次实验最长 2 分钟")
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setOngoing(true).build());
+        clear("fast-socket", "generation-mode", "selections.json", "layer.json", "buttons.json", "selection.json", "first-open.json",
+              "trigger", "button.json", "open.json", "split.js", "split-ready", "active-split.js",
+              "error", "closed", "stop", "mic", "ready", "armed", "visible", "tree.json",
+              "tree-time.json", "frame.json", "ready-frame.json", "touch.json", "active.js", "index.android.bundle");
+        lock = getSystemService(KeyguardManager.class);
+        display = createDisplayContext(getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY))
+                .createWindowContext(TYPE, null);
+        windows = display.getSystemService(WindowManager.class);
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, filter, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenOff, filter);
+        registered = true;
+        if (!Settings.canDrawOverlays(this) || lock.isKeyguardLocked()) {
+            shutdown("UNAVAILABLE");
+            return;
+        }
+        if (app.file("fast-enable").delete()) {
+            try { fast = new FastLane(app, this); }
+            catch (IOException e) {
+                app.write("error", "FAST_SETUP");
+                shutdown("FAST_SETUP");
+                return;
+            }
+        }
+        app.write("armed", "{" + clock() + "}");
+        main.post(poll);
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_NOT_STICKY;
+    }
+    @Override public void onTimeout(int startId) { shutdown("TIMEOUT"); }
+    @Override public void onTimeout(int startId, int type) { shutdown("TIMEOUT"); }
+    @Override public void onDestroy() {
+        shutdown("DESTROYED");
+        super.onDestroy();
+    }
+
+    private void clear(String... names) {
+        for (String name : names) app.file(name).delete();
+    }
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            if (stopped) return;
+            long now = SystemClock.elapsedRealtime();
+            if (now >= expires) { shutdown("TIMEOUT"); return; }
+            if (app.file("stop").exists()) { shutdown("STOP"); return; }
+            if (lock.isKeyguardLocked() || !Settings.canDrawOverlays(FloatService.this)) {
+                shutdown("UNAVAILABLE");
+                return;
+            }
+            if (loadingUntil > 0 && now >= loadingUntil) { fail("LOAD_TIMEOUT"); return; }
+            try {
+                phase(app.file("mic").exists() ? app.readSmall("mic") : "");
+                if (app.file("trigger").isFile()) {
+                    trigger();
+                    if (stopped) return;
+                }
+                if (splitLoad != null && splitLoad.isCompleted()) {
+                    if (splitLoad.isFaulted() || !Boolean.TRUE.equals(splitLoad.getResult())) {
+                        fail("SPLIT_LOAD");
+                        return;
+                    }
+                    splitLoad = null;
+                }
+                // A group can preload its empty RN shell. Module installs never
+                // select a tool or make the hidden panel touchable.
+                if ((multiple || buttons.isEmpty() || root != null) && loadingUntil == 0 && splitLoad == null) {
+                    if ((fast == null || surface == null) && app.file("ready").isFile()) stage(false);
+                    else if (fast == null && surface != null && app.file("split-ready").isFile()) stage(true);
+                }
+            } catch (Exception e) {
+                fail("WINDOW_" + e.getClass().getSimpleName());
+                return;
+            }
+            main.postDelayed(this, 40);
+        }
+    };
+
+    private int dp(double value) {
+        return (int)Math.round(value * display.getResources().getDisplayMetrics().density);
+    }
+
+    private void phase(String value) {
+        if (value.equals(lastPhase)) return;
+        lastPhase = value;
+        String label = switch (value) {
+            case "listening" -> "Skydive · 在听";
+            case "thinking" -> "正在理解";
+            case "writing" -> "GPT OSS · 编写中";
+            case "loading" -> "正在显示";
+            default -> "";
+        };
+        if (label.isEmpty()) {
+            remove(phase);
+            phase = null;
+            return;
+        }
+        if (phase == null) phase = new PhaseView(display);
+        LayoutParams p = new LayoutParams(phase.setLabel(label), dp(32), TYPE,
+            FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        p.y = dp(5);
+        p.setFitInsetsTypes(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
+        p.alpha = 0.79f;
+        p.setTitle("LiveFloatPhase");
+        if (phase.isAttachedToWindow()) windows.updateViewLayout(phase, p);
+        else windows.addView(phase, p);
+    }
+
+    private void trigger() {
+        if (!buttons.isEmpty() || root != null) {
+            clear("trigger");
+            return;
+        }
+        try {
+            if (app.file("trigger").length() > 4096) throw new IOException("SIZE");
+            String json = new String(Files.readAllBytes(app.file("trigger").toPath()), StandardCharsets.UTF_8);
+            JSONObject spec = new JSONObject(json);
+            multiple = spec.has("widgets");
+            if (multiple && !app.write("generation-mode", GenerationSettings.read(display))) {
+                throw new IOException("GENERATION_MODE");
+            }
+            JSONArray items = multiple ? spec.getJSONArray("widgets") : new JSONArray().put(spec);
+            if (items.length() < 1 || items.length() > 4) throw new JSONException("COUNT");
+            for (int i = 0; i < items.length(); i++) {
+                TriggerButton candidate = new TriggerButton(display, items.getJSONObject(i), multiple);
+                candidate.setOnClickListener(v -> open(candidate));
+                buttons.add(candidate);
+            }
+            clear("error");
+            attachLayer();
+            placeButtons();
+            anchorPanel(0);
+            animateLayer(true);
+        } catch (JSONException | IOException | IllegalArgumentException e) {
+            app.write("error", "REJECTED_TRIGGER");
+            shutdown("REJECTED_TRIGGER");
+        } finally {
+            clear("trigger");
+        }
+    }
+
+    // This handle controls the annotation session only. It never opens a tool,
+    // and never starts a voice session or dispatches an intent.
+    private void attachLayer() {
+        var metrics = windows.getMaximumWindowMetrics();
+        Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
+        // Keep the UI underneath visible and scrollable. This layer is visual only.
+        tint = new View(display);
+        tint.setBackgroundColor(0xff111114);
+        LayoutParams veil = new LayoutParams(-1, -1, TYPE, FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT);
+        veil.alpha = .105f;
+        veil.setTitle("LiveFloatTint");
+        veil.setFitInsetsTypes(0);
+        windows.addView(tint, veil);
+        handle = new LayerHandle(display, buttons.size());
+        handle.expanded(true);
+        handle.setOnClickListener(v -> {
+            if (transition != null || stopped) return;
+            if (expanded && multiple && panel != null && selection >= 0) dismiss();
+            animateLayer(!expanded);
+        });
+        LayoutParams h = new LayoutParams(dp(148), dp(48), TYPE, FLAGS, PixelFormat.TRANSLUCENT);
+        h.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        h.y = safe.top;
+        handleY = h.y + h.height / 2;
+        h.setFitInsetsTypes(0);
+        h.setTitle("LiveFloatLayers");
+        windows.addView(handle, h);
+    }
+
+    private void animateLayer(boolean open) {
+        expanded = open;
+        handle.expanded(open);
+        if (!multiple) {
+            // An already opened single tool can be restored without a second click receipt.
+            if (panel != null) {
+                panel.alpha = open ? 1 : 0;
+                panel.flags = open ? FLAGS : FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
+                windows.updateViewLayout(root, panel);
+            }
+        }
+        tint.setVisibility(open ? View.VISIBLE : View.GONE);
+        for (TriggerButton button : buttons) {
+            button.setVisibility(View.VISIBLE);
+            button.setEnabled(false);
+        }
+        transition = ValueAnimator.ofFloat(open ? 0 : 1, open ? 1 : 0);
+        transition.setDuration(buttons.isEmpty() ? 0 : open ? 310 : 205);
+        transition.setInterpolator(new android.view.animation.LinearInterpolator());
+        int center = windows.getMaximumWindowMetrics().getBounds().width()/2;
+        transition.addUpdateListener(a -> {
+            if (stopped) return;
+            float progress = (float)a.getAnimatedValue();
+            for (int i = 0; i < buttons.size(); i++) {
+                TriggerButton b = buttons.get(i);
+                ButtonPlacement.Box to = targets.get(i);
+                float delay = i * .05f;
+                float t = Math.min(1f, Math.max(0f, (progress-delay)/(1f-delay)));
+                float f = 1f-(1f-t)*(1f-t)*(1f-t);
+                LayoutParams w = (LayoutParams)b.getLayoutParams();
+                w.x = Math.round(to.x()*f + (center-w.width/2f)*(1-f));
+                w.y = Math.round(to.y()*f + (handleY-w.height/2f)*(1-f));
+                w.alpha = Math.min(1f, t*3.6f);
+                w.flags = FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
+                if (b.isAttachedToWindow()) windows.updateViewLayout(b,w);
+            }
+        });
+        transition.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                transition = null;
+                if (stopped) return;
+                for (TriggerButton b : buttons) {
+                    b.setVisibility(open ? View.VISIBLE : View.GONE);
+                    b.setEnabled(open);
+                    LayoutParams w = (LayoutParams)b.getLayoutParams();
+                    w.flags = open ? FLAGS : FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
+                    windows.updateViewLayout(b,w);
+                }
+                if (open && !buttons.isEmpty()) scheduleButtonReceipt();
+                if (!open) clear("buttons.json", "button.json");
+                handle.postOnAnimation(() -> {
+                    if (stopped || handle == null || !handle.isAttachedToWindow()) return;
+                    int[] xy = new int[2];
+                    handle.getLocationOnScreen(xy);
+                    app.write("layer.json", "{" + clock() + ",\"expanded\":" + expanded
+                            + ",\"x\":" + (xy[0]+handle.getWidth()/2) + ",\"y\":" + (xy[1]+handle.getHeight()/2) + "}");
+                });
+            }
+        });
+        transition.start();
+    }
+
+    private void placeButtons() {
+        if (buttons.isEmpty()) return;
+        android.view.WindowMetrics metrics = windows.getMaximumWindowMetrics();
+        Rect screen = metrics.getBounds();
+        Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        int left = safe.left + dp(12), right = screen.width() - safe.right - dp(12);
+        int top = (handle == null ? safe.top : handleY + dp(24)) + dp(8), gap = dp(6), h = dp(48);
+        int bottom = screen.height() - safe.bottom - dp(8);
+        int columns = Math.min(buttons.size(), 2);
+        int cellWidth = (right - left - (columns - 1) * gap) / columns;
+        ButtonPlacement placement = new ButtonPlacement(left, top, right, bottom, gap);
+        ButtonPlacement.Box[] boxes = new ButtonPlacement.Box[buttons.size()];
+        boolean packed = false;
+        for (int i = 0; i < buttons.size(); i++) {
+            TriggerButton candidate = buttons.get(i);
+            candidate.measure(View.MeasureSpec.makeMeasureSpec(cellWidth, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+            int w = candidate.getMeasuredWidth();
+            boxes[i] = placement.place(Math.round(candidate.centerX * screen.width() - w * .5f),
+                    Math.round(candidate.centerY * screen.height() - h * .5f), w, h);
+            packed |= boxes[i] == null;
+        }
+        targets.clear();
+        // Only a very crowded viewport needs the guaranteed two-column packing.
+        for (int i = 0; i < buttons.size(); i++) {
+            TriggerButton candidate = buttons.get(i);
+            int w = candidate.getMeasuredWidth();
+            LayoutParams p = new LayoutParams(w, h, TYPE, FLAGS, PixelFormat.TRANSLUCENT);
+            p.gravity = Gravity.TOP | Gravity.LEFT;
+            p.setFitInsetsTypes(0);
+            p.x = packed ? left + (i % columns) * (cellWidth + gap) : boxes[i].x();
+            p.y = packed ? top + (i / columns) * (h + gap) : boxes[i].y();
+            targets.add(new ButtonPlacement.Box(p.x, p.y, w, h));
+            p.setTitle(multiple ? "LiveFloatTrigger-" + i : "LiveFloatTrigger");
+            p.alpha = 0;
+            p.flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
+            windows.addView(candidate, p);
+        }
+    }
+
+    private void anchorPanel(int index) {
+        if (panelSlot == index) return;
+        var metrics = windows.getMaximumWindowMetrics();
+        Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        int top = Math.max(safe.top, handleY + dp(24)) + dp(8);
+        int bottom = metrics.getBounds().height() - safe.bottom - dp(8);
+        PanelPlacement placement = PanelPlacement.choose(
+            top, bottom, dp(6), dp(440), dp(128), targets, index);
+        panelTop = placement.top();
+        float density = display.getResources().getDisplayMetrics().density;
+        viewportDp = Math.min(440, Math.round(placement.height() / density));
+        if (dp(viewportDp) > placement.height()) viewportDp--;
+        panelSlot = index;
+        if (panel != null) {
+            panel.y = panelTop;
+            panel.height = Math.min(panel.height, dp(viewportDp));
+        }
+    }
+
+    private void scheduleButtonReceipt() {
+        int version = ++placementVersion;
+        TriggerButton first = buttons.get(0);
+        first.postOnAnimation(() -> first.postOnAnimation(() -> buttonReceipt(version)));
+    }
+
+    private void buttonReceipt(int version) {
+        if (stopped || transition != null || !expanded || version != placementVersion || buttons.isEmpty()) return;
+        StringJoiner rows = new StringJoiner(",", "[", "]");
+        int[] xy = new int[2];
+        for (int i = 0; i < buttons.size(); i++) {
+            TriggerButton candidate = buttons.get(i);
+            if (!candidate.isAttachedToWindow()) return;
+            candidate.getLocationOnScreen(xy);
+            String row = "{" + clock() + ",\"x\":" + xy[0] + ",\"y\":" + xy[1] +
+                    ",\"w\":" + candidate.getWidth() + ",\"h\":" + candidate.getHeight() +
+                    (multiple ? ",\"index\":" + i : "") + ",\"label\":" + JSONObject.quote(candidate.label) + "}";
+            if (!multiple) app.write("button.json", row);
+            rows.add(row);
+        }
+        if (multiple) {
+            String snapshot = rows.toString();
+            evidence(() -> {
+                if (expanded && !stopped && placementVersion == version) app.write("buttons.json", snapshot);
+            });
+        }
+    }
+
+    private void select(int index, float x, float y) {
+        String clicked = clock();
+        selection = index;
+        for (int i = 0; i < buttons.size(); i++) {
+            TriggerButton button = buttons.get(i);
+            button.highlight(i == index);
+            button.setWaiting(interactiveTurns && i == index && (openedMask & (1 << i)) == 0);
+        }
+        String event = "{" + clicked + ",\"index\":" + index + ",\"x\":" + x + ",\"y\":" + y + "}";
+        if (index >= 0) openedMask |= 1 << index;
+        if (fast != null) {
+            if (measuredSlot != index) {
+                pendingTree = null;
+                measuredProgram = -1;
+            }
+            fast.send("selection", event.substring(1, event.length()-1));
+            if (host != null) {
+                var context = host.getCurrentReactContext();
+                if (context != null && context.hasActiveReactInstance()) {
+                    context.emitDeviceEvent("LiveFloatSelection", index);
+                }
+            }
+        }
+        if (selections.size() >= 128) selections.removeFirst();
+        selections.addLast(event);
+        String journal = "[" + String.join(",", selections) + "]";
+        evidence(() -> {
+            app.write("selection.json", event);
+            app.write("selections.json", journal);
+            if (index >= 0) {
+                if (!app.file("first-open.json").exists()) app.write("first-open.json", event);
+                app.write("open.json", event);
+            }
+        });
+    }
+
+    private void open(TriggerButton source) {
+        if (transition != null || !expanded) return;
+        int index = buttons.indexOf(source);
+        if (stopped || index < 0) return;
+        // Re-selecting the open slot would cancel its active model turn.
+        if (interactiveTurns && selection == index) return;
+        int[] xy = new int[2];
+        source.getLocationOnScreen(xy);
+        float x = Float.isFinite(source.tapX) ? source.tapX : xy[0] + source.getWidth() * .5f;
+        float y = Float.isFinite(source.tapY) ? source.tapY : xy[1] + source.getHeight() * .5f;
+        if (!multiple && root != null) return;
+        // Establish the viewport before notifying JS, even for a prewarmed root.
+        anchorPanel(index);
+        if (multiple) {
+            select(index, x, y);
+        } else {
+            app.write("open.json", "{" + clock() + ",\"x\":" + x + ",\"y\":" + y + "}");
+            source.highlight(true);
+        }
+        try {
+            if (root == null) {
+                createPanel(true);
+                opened = SystemClock.uptimeMillis();
+                cover = new OpeningDrawer(display, source.label, this::dismiss);
+                root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                if (cover instanceof OpeningDrawer drawer) drawer.setTitle(source.label);
+                panel.alpha = 1;
+                panel.flags = FLAGS;
+                windows.updateViewLayout(root, panel);
+            }
+        } catch (RuntimeException e) { fail("DRAWER_" + e.getClass().getSimpleName()); }
+    }
+
+    private void dismiss() {
+        if (!multiple) { shutdown("CLOSE"); return; }
+        // Keep Fabric and the JS selection listener mounted, but release every panel touch.
+        select(-1, -1, -1);
+        panel.alpha = 0;
+        panel.flags = FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
+        windows.updateViewLayout(root, panel);
+    }
+
+    int viewport(long id) { return active(id) ? viewportDp : 0; }
+
+    int selected(long id) { return active(id) ? selection : -1; }
+
+    private void evidence(Runnable task) {
+        if (fast != null) fast.evidence(task);
+        else task.run();
+    }
+
+    void fastTurnStarted(FastLane lane, int slot, int turn) {
+        main.post(() -> {
+            if (stopped || lane != fast || !interactiveTurns || selection != slot ||
+                    !expanded || (openedMask & (1 << slot)) == 0 || host == null) return;
+            var context = host.getCurrentReactContext();
+            if (context != null && context.hasActiveReactInstance()) {
+                context.emitDeviceEvent("LiveFloatStarted", slot + ":" + turn);
+            }
+        });
+    }
+
+    void fastSplit(FastLane lane, int slot, String sha) {
+        main.post(() -> {
+            if (stopped || lane != fast) return;
+            if (lock.isKeyguardLocked() || !Settings.canDrawOverlays(this) ||
+                    SystemClock.elapsedRealtime() >= expires || app.file("stop").exists()) {
+                shutdown("UNAVAILABLE");
+                return;
+            }
+            if (!multiple || surface == null || (openedMask & (1 << slot)) == 0) {
+                fast.accepted();
+                fast.send("error", clock()+",\"reason\":\"UNOPENED_SLOT\"");
+                return;
+            }
+            if (splitLoad != null) {
+                if (!splitLoad.isCompleted()) {
+                    main.postDelayed(() -> fastSplit(lane, slot, sha), 2);
+                    return;
+                }
+                if (splitLoad.isFaulted() || !Boolean.TRUE.equals(splitLoad.getResult())) {
+                    fail("SPLIT_LOAD");
+                    return;
+                }
+                splitLoad = null;
+            }
+            if (loadingUntil != 0) {
+                main.postDelayed(() -> fastSplit(lane, slot, sha), 2);
+                return;
+            }
+            program++;
+            pendingTree = null;
+            measuredProgram = -1;
+            try { stageVerified(true, sha); }
+            catch (RuntimeException e) { fail("FAST_MOUNT"); }
+        });
+    }
+
+    private void stage(boolean split) {
+        String id;
+        try { id = app.install(split); }
+        catch (IOException e) {
+            app.write("error", split ? "REJECTED_SPLIT" : "REJECTED_BUNDLE");
+            return;
+        } finally {
+            clear(split ? "split-ready" : "ready");
+        }
+        stageVerified(split,id);
+    }
+
+    private void stageVerified(boolean split, String id) {
+        layoutVersion++;
+        digest = id;
+        loadingUntil = SystemClock.elapsedRealtime() + LOAD_MS;
+        if (fast == null || !split) {
+            clear("visible", "error", "frame.json", "ready-frame.json", "touch.json", "tree.json", "tree-time.json");
+        }
+        if (split) {
+            // RN 0.88.1 queues the private local script on the existing Hermes runtime.
+            // Keep the existing Fabric root, module revision and touch handlers alive.
+            String path = app.file("active-split.js").getAbsolutePath();
+            String source = "file:///LiveFloat/" + id + ".js";
+            splitLoad = ((ReactHostImpl)host).loadBundle$ReactAndroid(new JSBundleLoader() {
+                @Override public String loadScript(JSBundleLoaderDelegate delegate) {
+                    delegate.loadSplitBundleFromFile(path, source);
+                    return source;
+                }
+            });
+            return;
+        }
+        revision++;
+        if (surface != null) {
+            // A full replacement restarts Hermes. Hold only our own frame until the new mount.
+            Bitmap previous = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
+            root.draw(new Canvas(previous));
+            ImageView frozen = new ImageView(display);
+            frozen.setImageBitmap(previous);
+            frozen.setScaleType(ImageView.ScaleType.FIT_XY);
+            frozen.setClickable(true);
+            cover = frozen;
+            root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+            host.reload("LiveFloat update");
+            return;
+        }
+        host = app.getReactHost();
+        host.onHostResume(null);
+        surface = host.createSurface(display, "LiveFloat", null);
+        if (root == null) createPanel(false);
+        root.addView(surface.getView(), 0, new FrameLayout.LayoutParams(-1, -1));
+        surface.start();
+    }
+
+    private void createPanel(boolean show) {
+        root = new TouchFrame(display);
+        root.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, Outline out) {
+                out.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(28));
+            }
+        });
+        root.setClipToOutline(true);
+        root.setElevation(dp(12));
+        root.setOutlineAmbientShadowColor(0xff292929);
+        root.setOutlineSpotShadowColor(0xff494949);
+        var metrics = windows.getMaximumWindowMetrics();
+        Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        int width = metrics.getBounds().width() - safe.left - safe.right - 2 * dp(16);
+        int height = targets.isEmpty() ? dp(352) :
+                dp(targets.size() == 1 ? viewportDp : Math.min(viewportDp, 268));
+        panel = new LayoutParams(width, height, TYPE,
+                show ? FLAGS : FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT);
+        panel.gravity = (targets.isEmpty() ? Gravity.BOTTOM : Gravity.TOP) | Gravity.LEFT;
+        panel.x = safe.left + dp(16);
+        panel.y = targets.isEmpty() ? dp(52) : panelTop;
+        panel.alpha = show ? 1 : 0;
+        panel.setTitle("LiveFloat");
+        panel.setFitInsetsTypes(0);
+        windows.addView(root, panel);
+    }
+
+    private static String clock() {
+        return "\"ms\":" + System.currentTimeMillis() + ",\"ns\":" + SystemClock.elapsedRealtimeNanos();
+    }
+
+    private String bounds() {
+        int[] xy = new int[2];
+        root.getLocationOnScreen(xy);
+        return "{" + clock() + ",\"x\":" + xy[0] + ",\"y\":" + xy[1] +
+                ",\"w\":" + root.getWidth() + ",\"h\":" + root.getHeight() +
+                ",\"density\":" + display.getResources().getDisplayMetrics().density +
+                ",\"viewportDp\":" + viewportDp +
+                ",\"sha256\":\"" + digest + "\"}";
+    }
+
+    private boolean active(long id) { return !stopped && id == revision && id > 0; }
+
+    boolean ready(long id, double heightDp) {
+        return readyAt(id, heightDp, -1, -1);
+    }
+
+    boolean readyAt(long id, double heightDp, long version, int slot) {
+        if (!active(id) || !Double.isFinite(heightDp) || heightDp <= 0 || heightDp > 4096) return false;
+        return main.post(() -> {
+            if (!active(id)) return;
+            try {
+                boolean onLane = fast != null && multiple && version >= 0;
+                if (onLane && (program != version || slot != selection)) return;
+                if (!onLane && !app.file("ready-frame.json").exists()) app.write("ready-frame.json", bounds());
+                // Never reflow anchored controls as the MDX document grows.
+                // Only the bottom edge of a multi-tool panel may change.
+                int max = targets.isEmpty() ? windows.getMaximumWindowMetrics().getBounds().height() - dp(112) : dp(viewportDp);
+                panel.height = targets.size() == 1 ? max : Math.min(Math.max(dp(1), dp(heightDp)), max);
+                if (expanded && (!multiple || selection >= 0)) {
+                    panel.alpha = 1;
+                    panel.flags = FLAGS;
+                }
+                windows.updateViewLayout(root, panel);
+                long layout = ++layoutVersion;
+                if (onLane) {
+                    measuredProgram = version;
+                    measuredSlot = slot;
+                    // Layout may change independently of the JS tree report.
+                    // A dirty root yields a draw tied to this new measurement.
+                    tryFastCommit(false);
+                } else {
+                    root.postOnAnimation(() -> root.postOnAnimation(() -> acknowledge(id, layout)));
+                }
+            } catch (RuntimeException e) { fail("RESIZE_" + e.getClass().getSimpleName()); }
+        });
+    }
+
+    private void acknowledge(long id, long version) {
+        if (!active(id) || layoutVersion != version || !root.isAttachedToWindow()) return;
+        if (root.getHeight() != panel.height && loadingUntil > SystemClock.elapsedRealtime()) {
+            root.postOnAnimation(() -> acknowledge(id, version));
+            return;
+        }
+        if (cover != null) {
+            if (cover instanceof OpeningDrawer && SystemClock.uptimeMillis() - opened < 270) {
+                root.postOnAnimation(() -> acknowledge(id, version));
+                return;
+            }
+            cover.animate().cancel();
+            root.removeView(cover);
+            cover = null;
+            root.postOnAnimation(() -> root.postOnAnimation(() -> acknowledge(id, version)));
+            return;
+        }
+        if (loadingUntil != 0) {
+            clear("mic");
+            phase("");
+        }
+        if (!app.write("frame.json", bounds()) || !app.write("visible", digest + "\n")) {
+            fail("ACK_WRITE");
+            return;
+        }
+        loadingUntil = 0;
+    }
+
+    private static boolean entryReady(JSONObject tree) {
+        if (tree.optBoolean("complete") || tree.optBoolean("failed")) return true;
+        JSONArray items = tree.optJSONArray("items");
+        for (int i = 0; items != null && i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null || !"button".equals(item.optString("type")) || item.optBoolean("disabled")) continue;
+            String label = item.optString("label");
+            if (!label.isEmpty() && !label.equals("关闭浮层") && !label.equals("收起浮层")) return true;
+        }
+        return false;
+    }
+
+    boolean report(long id, String json) {
+        if (!active(id) || json == null || json.length() > 131072) return false;
+        JSONObject tree;
+        try { tree = new JSONObject(json); }
+        catch (JSONException e) { return false; }
+        if (fast != null && multiple) {
+            long treeVersion = tree.optLong("revision", -1);
+            int slot = tree.optInt("slot", -2);
+            long batch = tree.optLong("batch",-1);
+            boolean turns = tree.optBoolean("interactiveTurns");
+            boolean ready = turns && slot >= 0 && entryReady(tree);
+            return main.post(() -> {
+                if (!active(id) || treeVersion != program || slot != selection || batch < pendingBatch) return;
+                // The warm tree normally announces the mode while hidden. Also handle
+                // a first tap that reached the shell before its initial tree was ready.
+                if (turns && !interactiveTurns && slot >= 0 && !ready) buttons.get(slot).setWaiting(true);
+                interactiveTurns = turns;
+                pendingEntryReady = ready;
+                pendingBatch = batch;
+                pendingTree = json;
+                tryFastCommit(false);
+            });
+        }
+        String stamp = "{" + clock() + ",\"sha256\":\"" + digest + "\"}";
+        return app.write("tree-time.json", stamp) && app.write("tree.json", json);
+    }
+
+    private void tryFastCommit(boolean drew) {
+        if (fast == null || stopped || root == null || pendingTree == null ||
+                measuredProgram != program || measuredSlot != selection || !root.isAttachedToWindow()) return;
+        boolean visible = panel.alpha > 0 && expanded && selection >= 0;
+        if (visible && (!drew || root.getHeight() != panel.height || cover != null)) {
+            if (cover != null) {
+                cover.animate().cancel();
+                root.removeView(cover);
+                cover = null;
+            }
+            if (drew) root.postInvalidateOnAnimation();
+            else root.invalidate();
+            return;
+        }
+        String at = clock();
+        String fr = bounds();
+        String tree = pendingTree;
+        pendingTree = null;
+        if (visible && drew && pendingEntryReady) buttons.get(selection).setWaiting(false);
+        String id = digest;
+        String stamp = at + ",\"revision\":" + program + ",\"batch\":" + pendingBatch
+                + ",\"slot\":" + selection + ",\"sha256\":\"" + id + "\"";
+        if (loadingUntil != 0) {
+            loadingUntil = 0;
+            fast.accepted();
+        }
+        if (visible && drew) fast.send("draw", stamp + ",\"frame\":" + fr);
+        fast.send("frame", fr.substring(1, fr.length()-1) + ",\"revision\":" + program
+                + ",\"slot\":" + selection + ",\"batch\":" + pendingBatch);
+        fast.send("tree", stamp + ",\"frame\":" + fr + ",\"tree\":" + tree);
+        evidence(() -> {
+            if (stopped) return;
+            if (!app.write("ready-frame.json", fr) || !app.write("frame.json", fr) ||
+                    !app.write("tree-time.json", "{"+stamp+"}") || !app.write("tree.json",tree) ||
+                    !app.write("visible", id+"\n")) fail("ACK_WRITE");
+        });
+    }
+
+    boolean close(long id) {
+        return active(id) && main.post(() -> { if (active(id)) dismiss(); });
+    }
+
+    void fail(String reason) {
+        main.post(() -> {
+            if (stopped) return;
+            if (fast != null) fast.send("error", clock()+",\"reason\":"+JSONObject.quote(reason));
+            app.write("error", reason);
+            shutdown(reason);
+        });
+    }
+
+    private final class TouchFrame extends FrameLayout {
+        private String down;
+        TouchFrame(Context context) { super(context); }
+        @Override protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            tryFastCommit(true);
+        }
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int kind = event.getActionMasked();
+            if (kind == MotionEvent.ACTION_DOWN || kind == MotionEvent.ACTION_UP || kind == MotionEvent.ACTION_CANCEL) {
+                String point = "{" + clock() + ",\"x\":" + event.getRawX() + ",\"y\":" + event.getRawY() + "}";
+                if (kind == MotionEvent.ACTION_DOWN) down = point;
+                String json = "{\"down\":" + down +
+                    (kind == MotionEvent.ACTION_DOWN ? "" :
+                        (kind == MotionEvent.ACTION_UP ? ",\"up\":" : ",\"cancel\":") + point) + "}";
+                if (fast != null) {
+                    fast.send("touch", clock()+",\"revision\":"+program+",\"slot\":"+selection+","+json.substring(1,json.length()-1));
+                    evidence(() -> app.write("touch.json", json));
+                } else main.post(() -> app.write("touch.json", json));
+            }
+            return super.dispatchTouchEvent(event);
+        }
+    }
+
+    private void remove(View view) {
+        if (view != null && view.isAttachedToWindow()) {
+            try { windows.removeViewImmediate(view); }
+            catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void shutdown(String reason) {
+        if (stopped) return;
+        stopped = true;
+        if (fast != null) fast.close();
+        app.current = null;
+        main.removeCallbacksAndMessages(null);
+        if (registered) unregisterReceiver(screenOff);
+        if (transition != null) transition.cancel();
+        remove(handle);
+        remove(tint);
+        remove(phase);
+        for (TriggerButton button : buttons) remove(button);
+        buttons.clear();
+        remove(root);
+        if (surface != null) surface.stop();
+        if (host != null) {
+            host.onHostPause();
+            host.onHostDestroy();
+            host.destroy("LiveFloat end", null);
+        }
+        clear("armed", "stop", "ready", "mic", "visible", "active.js", "index.android.bundle",
+              "trigger", "split-ready", "split.js", "active-split.js");
+        app.write("closed", reason);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+}

@@ -1,0 +1,9 @@
+<resources>
+    <style name="StageTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#080809</item>
+        <item name="android:colorBackground">#080809</item>
+        <item name="android:windowSplashScreenBackground">#080809</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+    </style>
+</resources>

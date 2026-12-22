@@ -1,14 +1,34 @@
 ---
 name: haipro-live-os
-description: LiveOS 全系统热重载、系统行为、通知排序、数据冲突决策、无界面系统服务代码 (org.agentos.agent.systemcode)、单屏 Home、桌面搜索与固定应用、留下的事、独立能力 cap.*、后台检查、实时订阅、局部热重载、Feed、聊天区交互、原位修改和独立撤销 (org.agentos.agent.home, org.agentos.agent.regions). Taku default visual design for live surfaces (设计规范, Feed, Panel, 组件与界面风格). Write region programs or live React code on the phone and use the live data bus, change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (主屏单焦点、经典桌面副屏 src/livehome/subpages、重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发: 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线: 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上改 TSX 源码 - 经典桌面, 控制中心, 锁屏与系统工具, 负一屏和主聊天 - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
+description: HaiPro OS / LiveOS 全系统热重载与生成式设计。用于首启引导、重塑主桌面、单屏 Home、经典桌面与副屏、桌面搜索与固定应用、留下的事、锁屏、控制中心、通知排序、应用、系统工具、负一屏、Feed、Panel、聊天区交互、出行/专注/会议/生活模式。支持全屏 MDX、React Native TSX 原位修改、独立能力 cap.*、后台检查、实时订阅、数据冲突决策、无界面系统服务代码与系统行为热改。涉及 org.agentos.agent.home、org.agentos.agent.regions、org.agentos.agent.systemcode、livemorph/* 主动场景触发与灵动岛、livedata/* 实时数据总线与航班、倒计时、日程、天气、policy/* 键盘焦点策略、shell/* SystemUI 和 Launcher3 温切、hotpatch/* 局部热更、liveui/* 本机编译签名与个人分支、evolve/* 进化账本、收藏、导出、撤销改动、恢复历史版本。
 ---
 
 # HaiPro Live-OS
 
+For visual requests, use [HaiPro OS generative design](references/os-design.md). Read the common principles and only the section matching the actual destination. Determine scope from the user's intent and host, never from the name of the transport command. A request to redesign Home can arrive as a panel command. For a local change preserve the rest of the current surface. Read [LiveKit](references/livekit.md) only if the target exports it. [Feed / Panel](references/feed-panel.md) applies only inside a stream or focused object. Skip visual guidance for nonvisual tasks.
+
+For a new whole screen, prefer [MDX](references/mdx.md) on the GPT OSS path. Read the common MDX instructions and only the target section. Let the model author the composition and interactions. There is no compulsory toolbar, launcher grid, preset route card or assistant position. Compile the document into native TSX, validate that result against the host, and use its normal signed deployment. Existing TSX edits and hosts requiring TSX keep their source format.
+
+For the optional GPT OSS whole-Home design loop (LIVEOS_UI_QUALITY=loop), use these steps. Each step has a separate context.
+
+1. Use [visual authorship](references/home-art.md) with the [detail study](references/home-etching.mdx) to make one original Artwork function for the current subject. The study teaches drawing technique only. Never ship the study as output.
+2. Use [composition](references/home-compose.md) with [native bindings](references/home-bindings.md). Teach the level of detail with an [independent composition study](references/home-composition-study.mdx). Supply the newly generated Artwork and the actual request. Never install the study or treat it as a layout requirement. The model chooses the canvas, component placement, system controls, data and interactions. Compile the combined document. Never display a component on its own.
+3. Only if local checks identify a problem use [targeted repair](references/agent-loop.md) with the same bindings. Keep the last valid document if a refinement fails. Discard superseded work. No external reviewer, layout selector or case library. Verify visible state and taps independently on Android.
+
+For a new Skydive Home authored by agy, supply [whole-screen composition](references/home-scene.md), the coastal study and the native bindings as design context. The actual request determines the subject and interactions. An edit or a repair of an existing document takes only that document as its visual starting point. Keep the working scene intact.
+
+Use the [coastal reading study](references/coastal-study.mdx) as the independent quality benchmark for full-bleed art behind an interactive native Home. It is a hand-authored test surface, separate from the model-generated samples. Evaluate the subject at thumbnail size, the readout and controls at phone size, and independent state changes after taps. See [visual review](references/design-review.md) for the acceptance criteria. Never install the benchmark in place of a failed generation.
+
+When the owner asks for one-pass GPT OSS Home, use [single-pass authoring](references/single-pass.md) and its [independent example](references/studio-example.mdx). Use the example only for native syntax and visual craft. Choose content, hierarchy and interaction from the current request. One response only. Run the normal local compiler, type and layout checks. If a draft fails, record the failure and preserve the existing screen. Do not commission a repair or substitute a different generation. Measure model delivery separately from first visible pixels and exercise the original result on the emulator.
+
+For whole-screen authoring, follow the [native MDX contract](references/document.md). For an independent design pass use [product design review](references/finish.md). Review the actual user actions, legibility and state, not just successful compilation. Keep the last good document when a replacement fails. Honor explicit minimal or unconventional designs, and do not introduce a domain-to-template lookup.
+
 ## Identify the actual system owner first
 
-The scope is the whole OS. Locality means how little needs to change. Never assume the owner is
-a Home item. For a change to agy's automatic skill hints, notification ordering, data resolution or
+Inspect the current OS, installed apps, services and permissions as the task requires.
+Use the real interface that owns the outcome. A design skill defines no API allowlist.
+Handle denied access and unavailable services honestly. Keep changes local to the request.
+For a change to agy's automatic skill hints, notification ordering, data resolution or
 system behaviour, inspect [service code](references/system-code.md) and the installed targets via
 `content call --uri content://org.agentos.agent.systemcode --method list --arg '{}'`.
 Service programs can run without a foreground UI. Do not stage a visual substitute for a missing
@@ -26,7 +46,8 @@ The owner describes an outcome. For desktop requests first read [Home](reference
 `content call --uri content://org.agentos.agent.home --method status --arg '{}'`. For local visuals or
 behavior read [region authoring](references/regions.md) and call
 `content call --uri content://org.agentos.agent.regions --method guide --arg '{}'`.
-For a new independent single Home request, even “put this on my desktop”, use `allocate` to get
+For a whole desktop use the active Home host and its [live UI](references/liveui.md) contract.
+For a new independent tool on single Home, use `allocate` to get
 a fresh `cap.<slug>`. Keep `home`, `feed`, `feed.end`, `chat` and unrelated programs intact. For an
 edit, retrieve the original identity. Choose where to present it. Install new personal tools on
 Home first. An installed one can also continue in chat. Keep simple answers in the conversation.
@@ -64,7 +85,7 @@ notification, app message or a simulated interaction. Never install an event-spe
 
 ## Default appearance for live surfaces
 
-For every visible change use the [Taku design defaults](references/design.md) before writing the UI.
+Use [system visual details](references/design.md) as needed for the current host.
 Honor the owner's chosen style and the existing surface. Use the [visual review](references/design-review.md)
 before delivery and check the actual render afterwards. This includes Home, Feed, Panels,
 lock screen, system tools and user-authorized proactive changes. Feed surfaces what is relevant now. Saved can return to an existing pinned Panel’s original chat. Related surfaces may have

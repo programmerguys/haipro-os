@@ -1,0 +1,172 @@
+package org.haipro.liveos.floatqa;
+
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.os.Process;
+import android.os.SystemClock;
+import java.io.Closeable;
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONObject;
+
+/**
+ * One opt-in, local QA session. Creation requires a private files/fast-enable
+ * marker. Only adb shell or root may submit a split; neither a socket peer
+ * nor this class can launch a tool, inject input, or load the initial bundle.
+ * Positive int32be length, SHA-256 bytes, then UTF-8 source. Zero samples the clock.
+ * -1, slot, turn (three int32be values) notifies JS of first model content. Events: JSONL.
+ */
+final class FastLane implements Closeable {
+    private static final int MAX_SPLIT = 256 * 1024;
+    private static final Pattern ENTRY = Pattern.compile(
+        "^\\s*;globalThis\\.__liveFloat(?:Mount\\(([0-3]),function\\(React,require,exports\\)\\{|Fail\\(([0-3])\\);)");
+    private final FloatApp app;
+    private final FloatService owner;
+    private final LocalServerSocket server;
+    private final ArrayBlockingQueue<String> events = new ArrayBlockingQueue<>(128);
+    private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean writing = new AtomicBoolean();
+    private volatile LocalSocket client;
+    private volatile boolean closed;
+    private final Thread reader;
+    private volatile Thread writer;
+
+    FastLane(FloatApp app, FloatService owner) throws IOException {
+        this.app = app;
+        this.owner = owner;
+        String name = "livefloat_" + UUID.randomUUID().toString().replace("-", "");
+        server = new LocalServerSocket(name);
+        if (!app.write("fast-socket", name)) {
+            server.close();
+            throw new IOException("CANNOT_ADVERTISE");
+        }
+        reader = new Thread(this::accept, "FloatSplitReader");
+        reader.start();
+    }
+
+    void evidence(Runnable task) {
+        if (!closed) snapshots.execute(task);
+    }
+
+    void send(String type, String fields) {
+        if (!closed && client != null &&
+            !events.offer("{\"type\":\"" + type + "\"," + fields + "}\n")) {
+            owner.fail("FAST_BACKPRESSURE");
+        }
+    }
+
+    void accepted() {
+        writing.set(false);
+    }
+
+    private static String time() {
+        return "\"ms\":" + System.currentTimeMillis() + ",\"ns\":" + SystemClock.elapsedRealtimeNanos();
+    }
+
+    private void accept() {
+        try {
+            while (!closed) {
+                LocalSocket remote = server.accept();
+                int uid = remote.getPeerCredentials().getUid();
+                if (closed || (uid != Process.SHELL_UID && uid != 0)) {
+                    remote.close();
+                    continue;
+                }
+                client = remote;
+                server.close(); // one peer per armed session
+                Thread output = new Thread(this::writeEvents, "FloatEventWriter");
+                writer = output;
+                output.start();
+                send("ready", time() + ",\"turnSignal\":true");
+                readSplits(new DataInputStream(remote.getInputStream()));
+                break;
+            }
+        } catch (EOFException end) {
+            if (!closed) owner.fail("FAST_DISCONNECTED");
+        } catch (IOException | RuntimeException e) {
+            if (!closed) owner.fail("FAST_TRANSPORT");
+        }
+    }
+
+    private void readSplits(DataInputStream stream) throws IOException {
+        while (!closed) {
+            int length = stream.readInt();
+            if (length == 0) {
+                send("clock", time());
+                continue;
+            }
+            if (length == -1) {
+                int slot = stream.readInt();
+                int turn = stream.readInt();
+                if (slot < 0 || slot > 3 || turn < 1 || turn > 1_000_000) {
+                    throw new IOException("TURN_SIGNAL");
+                }
+                owner.fastTurnStarted(this, slot, turn);
+                continue;
+            }
+            if (length < 0 || length > MAX_SPLIT) throw new IOException("SIZE");
+            byte[] expected = new byte[32];
+            byte[] source = new byte[length];
+            stream.readFully(expected);
+            stream.readFully(source);
+            String stamp = time();
+            byte[] actual = FloatApp.hash(source);
+            String head = new String(source, 0, Math.min(length, 125), StandardCharsets.UTF_8);
+            Matcher entry = ENTRY.matcher(head);
+            if (!entry.find() || !MessageDigest.isEqual(expected, actual)) {
+                send("error", stamp + ",\"reason\":\"REJECTED_SPLIT\"");
+                continue;
+            }
+            if (!writing.compareAndSet(false,true)) {
+                send("error", stamp + ",\"reason\":\"BUSY\"");
+                continue;
+            }
+            int slot = Integer.parseInt(entry.group(1) != null ? entry.group(1) : entry.group(2));
+            // Stage privately, before posting to the main looper. The main
+            // thread checks this session and actual tap history before load.
+            String sha = FloatApp.hex(actual);
+            app.installSplit(source);
+            send("received", stamp + ",\"sha256\":" + JSONObject.quote(sha));
+            owner.fastSplit(this, slot, sha);
+        }
+    }
+
+    private void writeEvents() {
+        try {
+            OutputStream out = client.getOutputStream();
+            while (!closed) {
+                out.write(events.take().getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            if (!closed) owner.fail("FAST_WRITER");
+        }
+    }
+
+    @Override public void close() {
+        closed = true;
+        app.file("fast-socket").delete();
+        try { server.close(); } catch (IOException ignored) {}
+        LocalSocket remote = client;
+        if (remote != null) {
+            try { remote.shutdownInput(); } catch (IOException ignored) {}
+            try { remote.close(); } catch (IOException ignored) {}
+        }
+        if (writer != null) writer.interrupt();
+        reader.interrupt();
+        snapshots.shutdown();
+    }
+}

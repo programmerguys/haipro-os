@@ -1,0 +1,60 @@
+export function usePage(props) {
+  const [done,setDone] = useState([false,false,false])
+  const routes = ['赤岩','松针','云脊']
+  const count = done.filter(Boolean).length
+  const percent = Math.round(count/3*100)
+  const next = routes.find((_,i)=>!done[i])
+  return {routes,done,setDone,count,percent,next}
+}
+
+<Canvas top={props.topInset} bottom={props.bottomInset} theme="light" style={{backgroundColor:'#F5EEE2'}}>
+  <Stack gap={16} style={{flex:1,paddingHorizontal:18,paddingVertical:14}} spread>
+    <Row align="center" spread>
+      <Now size={46} color="#33251C"/>
+      <Now date size={16} color="#695342"/>
+    </Row>
+    <Tile material="paper" radius={30} pad={0} gap={0} style={{backgroundColor:'#412B39'}}>
+      <Stack gap={6} style={{paddingHorizontal:22,paddingTop:20}}>
+        <Row spread>
+          <Ink size={20} color="#FFF5E8" weight="bold">周末攀岩</Ink>
+          <Badge label={ui.count===3?'全部完成':'挑战中'} tone="warm"/>
+        </Row>
+        <Row align="end" gap={7}>
+          <Ink size={62} color="#FFCF89">{String(ui.count)}</Ink>
+          <Ink size={20} color="#F6C8BC" style={{marginBottom:10}}>/ 3 条路线</Ink>
+        </Row>
+      </Stack>
+      <Svg width="100%" height={155} viewBox="0 0 360 155" preserveAspectRatio="xMidYMax slice">
+        <Defs>
+          <LinearGradient id="haze" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor="#412B39"/>
+            <Stop offset="1" stopColor="#D27454"/>
+          </LinearGradient>
+        </Defs>
+        <Rect width={360} height={155} fill="url(#haze)"/>
+        <Circle cx={270} cy={55} r={47} fill="#FDC995" opacity={0.12}/>
+        <Circle cx={270} cy={55} r={33} fill="#FFCE92"/>
+        <Path d="M0 122L53 79L90 109L157 53L190 74L214 52L270 97L338 47L360 70V155H0Z" fill="#A95651"/>
+        <Path d="M0 102L84 42L110 68L181 18L252 86L302 68L360 110V155H0Z" fill="#673446"/>
+        <Path d="M84 42L110 68L94 62L85 74L68 61L44 72ZM181 18L214 50L182 38L165 56L164 41L137 50Z" fill="#FFE0B4"/>
+        <Path d="M0 148Q77 102 125 114T250 114L360 88V155H0Z" fill="#2A2331"/>
+        <Path d="M48 140Q96 85 145 108T245 75L304 67" fill="none" stroke="#FFDD95" strokeWidth={2} strokeDasharray="4 5"/>
+        {[89,175,304].map((x,i)=><Circle key={i} cx={x} cy={[111,114,67][i]} r={6} stroke="#FFF0C6" strokeWidth={2} fill={ui.done[i]?'#FFB545':'#412B39'}/>)}
+      </Svg>
+    </Tile>
+    <Tile material="paper" pad={19} radius={26} gap={16}>
+      <Row spread>
+        <Ink size={20} weight="bold">{ui.next?'下一条 · '+ui.next:'收工啦'}</Ink>
+        <Ink size={18} weight="medium" color="#974C26">{ui.percent+'%'}</Ink>
+      </Row>
+      <Rail value={ui.count} max={3} height={7} color="#AF5627"/>
+      <Row gap={9}>
+        {ui.routes.map((name,i)=><Choice key={name} label={name} icon="star" selected={ui.done[i]} onPress={()=>ui.setDone(old=>old.map((v,j)=>i===j?!v:v))}/>)}
+      </Row>
+    </Tile>
+    <Row align="center" spread>
+      <Action label="重新挑战" kind="secondary" disabled={ui.count===0} onPress={()=>ui.setDone([false,false,false])}/>
+      <AppMenu size={44} label="全部应用" onPress={props.openAllApps}/>
+    </Row>
+  </Stack>
+</Canvas>

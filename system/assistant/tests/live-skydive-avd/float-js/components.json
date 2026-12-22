@@ -1,0 +1,18 @@
+{
+  "ChoiceSet": {"props": {"options": "string[]", "initial?": "string[]", "max?": "number", "clearable?": "boolean", "label?": "string", "onChange?": "(next:string[])=>void"}, "local": true, "hint": "多选。内置已选数量、上限、满额禁用和点按取消。clearable 显示清空。四项约288dp"},
+  "CardDeck": {"props": {"cards": "{front:string, back:string}[]", "loop?": "boolean"}, "local": true, "hint": "一组可翻面的内容，点任一面翻回，独立上一张、下一张与进度。切换回正面，默认首尾循环。286dp"},
+  "Accordion": {"props": {"items": "{title:string, body:string}[]", "initialIndex?": "number"}, "local": true, "hint": "单项展开，再点收起，其余互斥，默认全收起。三项约260dp"},
+  "HistoryStepper": {"props": {"initial": "number", "min?": "number", "max": "number", "step?": "number", "label?": "string", "unit?": "string", "showPercent?": "boolean"}, "local": true, "hint": "调节一个量，内置增减、连续撤销与重做、分支作废、恢复初值及默认百分比进度。约300dp"},
+  "QuantityList": {"props": {"items": "{label:string, price:number, initial?:number}[]", "maxTotal?": "number", "unit?": "string", "currency?": "string", "resettable?": "boolean"}, "local": true, "hint": "多种计价项目分别增减。内置合计数量和总价、共享限额、不能低于零，默认可重置。price 是单价，currency 是货币符号。两项约300dp"},
+  "ScoreKeeper": {"props": {"leftLabel": "string", "rightLabel": "string", "initialLeft?": "number", "initialRight?": "number", "step?": "number"}, "local": true, "hint": "双方独立加分、领先或平局、清零。约261dp"},
+  "StepControl": {"props": {"value?": "number", "onChange?": "(next:number)=>void", "min?": "number", "max?": "number", "step?": "number", "label?": "string", "unit?": "string"}, "hint": "有上下限、步长、当前值和减加两个触控区的调节器，约118dp", "local": true},
+  "TaskList": {"props": {"items": "string[]", "checked?": "boolean[]", "onChange?": "(next:boolean[])=>void", "label?": "string"}, "hint": "逐项勾选和取消，内置完成数量和进度，checked 与 items 等长，四项约310dp", "local": true},
+  "SegmentedControl": {"props": {"options": "string[]", "value?": "string", "onChange?": "(next:string)=>void"}, "hint": "同级选项单选，value 为当前选项文字，48dp", "local": true},
+  "SwitchRow": {"props": {"label": "string", "checked?": "boolean", "onChange?": "(next:boolean)=>void", "detail?": "string"}, "hint": "含说明和开关的可点击行，62dp", "local": true},
+  "ActionButton": {"props": {"label": "string", "onPress": "()=>void", "variant?": "'primary'|'secondary'|'quiet'", "disabled?": "boolean"}, "hint": "独立动作，次要或破坏性操作用 quiet，约48dp"},
+  "MetricValue": {"props": {"label": "string", "value": "string|number", "unit?": "string", "detail?": "string"}, "hint": "精致大读数、单位和辅助信息，可并排，约86dp"},
+  "DataRow": {"props": {"label": "string", "value": "string|number", "detail?": "string", "accent?": "string"}, "hint": "清晰左右对齐的明细，60dp"},
+  "ScoreBoard": {"props": {"leftLabel": "string", "rightLabel": "string", "left": "number", "right": "number", "onPressLeft": "()=>void", "onPressRight": "()=>void", "detail?": "string", "leftColor?": "string", "rightColor?": "string"}, "hint": "双方独立可点，显示两个数与对比图。动态结论用 detail 传入。约195dp"},
+  "FlipCard": {"props": {"front": "string", "back": "string", "flipped?": "boolean", "onPress?": "()=>void", "detail?": "string"}, "hint": "两面内容，只支持单个对象，多个对象用 CardDeck。约210dp", "local": true},
+  "ProgressTrack": {"props": {"value": "number", "total": "number"}, "hint": "按实际进度绘制细条"}
+}

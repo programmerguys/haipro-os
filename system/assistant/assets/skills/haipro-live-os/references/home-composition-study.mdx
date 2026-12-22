@@ -1,0 +1,140 @@
+export function usePage(props) {
+  const [bean, setBean] = useState(18)
+  const [ratio, setRatio] = useState(16)
+  const [shares, setShares] = useState([20,50,30])
+  const [steps, setSteps] = useState([false,false,false])
+  const [adjust, setAdjust] = useState(false)
+  const clear = () => setSteps([false,false,false])
+  const step = (i=0) => setSteps(old => old.map((on,n)=>n===i?!on:on))
+  const change = (i=0, delta=0) => {
+    if(i===0) setBean(old => Math.max(5,Math.min(50,old+delta)))
+    else setRatio(old => Math.max(8,Math.min(24,old+delta)))
+    clear()
+  }
+  const split = (i=0, delta=0) => {
+    const next=shares.slice()
+    if(next[i]+delta<5 || next[i]+delta>90) return
+    const j=(i+1)%3
+    const partner=delta>0 && next[j]<=5?(i+2)%3:j
+    next[i]+=delta
+    next[partner]-=delta
+    setShares(next)
+    clear()
+  }
+  const total=bean*ratio
+  const water=shares.map(share=>total*share)
+  const format=(hundredths=0)=>String(hundredths/100)
+  const poured=water.reduce((v,w,i)=>v+(steps[i]?w:0),0)
+  const done=steps.filter(Boolean).length
+  const stages=['第一次','第二次','第三次']
+  const controls=[{name:'咖啡豆',value:bean+' g',down:bean>5,up:bean<50},{name:'粉水比',value:'1 ∶ '+ratio,down:ratio>8,up:ratio<24}]
+  return {controls,change,total,shares,stages,steps,done,clear,step,adjust,setAdjust,split,format,water,poured:format(poured),level:Math.round(31*poured/(100*total))}
+}
+
+<Canvas theme="light" top={props.topInset} bottom={props.bottomInset} style={{backgroundColor:'#EDE5D9'}}>
+  <View pointerEvents="none" style={{position:'absolute',inset:0}}>
+    <Svg width="100%" height="100%" viewBox="0 0 410 890" preserveAspectRatio="xMidYMid slice">
+      <Defs>
+        <LinearGradient id="morning" x1="10%" y1="0%" x2="94%" y2="92%">
+          <Stop offset="0" stopColor="#F7DAB9"/>
+          <Stop offset=".5" stopColor="#F2EAE1"/>
+          <Stop offset="1" stopColor="#D1DCDA"/>
+        </LinearGradient>
+      </Defs>
+      <Rect width={410} height={890} fill="url(#morning)"/>
+    </Svg>
+  </View>
+  <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{flexGrow:1,paddingHorizontal:16,paddingTop:4,paddingBottom:8,gap:12,justifyContent:'space-between'}}>
+    <Row spread>
+      <Now size={44} color="#38251D"/>
+      <Now date size={16} color="#533A2D"/>
+    </Row>
+    <View style={{borderRadius:30,backgroundColor:'#43261F',padding:18,gap:13,overflow:'hidden'}}>
+      <View pointerEvents="none" style={{position:'absolute',inset:0}}>
+        <Svg width="100%" height="100%" viewBox="0 0 380 260" preserveAspectRatio="xMidYMid slice">
+          <Defs>
+            <LinearGradient id="copper" x1="0%" y1="94%" x2="90%" y2="5%">
+              <Stop offset="0" stopColor="#301E1B"/>
+              <Stop offset=".52" stopColor="#48281D"/>
+              <Stop offset="1" stopColor="#965C39"/>
+            </LinearGradient>
+          </Defs>
+          <Rect width={380} height={260} fill="url(#copper)"/>
+          <Circle cx={290} cy={92} r={98} stroke="#FFD5A5" strokeOpacity={.15} fill="none"/>
+          <Circle cx={290} cy={92} r={116} stroke="#FFD5A5" strokeOpacity={.13} fill="none"/>
+        </Svg>
+      </View>
+      <Row spread gap={2} style={{flexWrap:'nowrap'}}>
+        <Stack gap={4} grow>
+          <Ink color="#FCD3AE" weight="medium" size={16}>手冲 · 总注水量</Ink>
+          <View style={{flexDirection:'row',alignItems:'baseline',gap:6}}>
+            <Ink weight="bold" color="#FFF9F1" size={ui.total>=1000?48:63}>{String(ui.total)}</Ink>
+            <Ink color="#FFE1C4" size={19}>ml</Ink>
+          </View>
+          <Ink size={15} color="#F7CFAC">{ui.done===3?'冲好了，趁热喝':'已注水  '+ui.poured+' ml'}</Ink>
+        </Stack>
+        <Artwork size={130} level={ui.level}/>
+      </Row>
+      <View style={{height:1,backgroundColor:'#FFFFFF32'}}/>
+      <Row gap={14} style={{flexWrap:'nowrap'}}>
+        {ui.controls.map((control,i)=><View key={control.name} style={{flex:1,gap:7}}>
+          <Ink size={14} color="#FFD9B4">{control.name}</Ink>
+          <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',borderRadius:15,backgroundColor:'#FFFAF0'}}>
+            <Pressable accessibilityRole="button" accessibilityLabel={'减少'+control.name} disabled={!control.down} onPress={()=>ui.change(i,-1)} style={({pressed})=>({width:45,height:48,alignItems:'center',justifyContent:'center',opacity:pressed||!control.down ? .35 : 1})}>
+              <Ink size={25} color="#824323">−</Ink>
+            </Pressable>
+            <Ink size={17} weight="bold" color="#3E251B">{control.value}</Ink>
+            <Pressable accessibilityRole="button" accessibilityLabel={'增加'+control.name} disabled={!control.up} onPress={()=>ui.change(i,1)} style={({pressed})=>({width:45,height:48,alignItems:'center',justifyContent:'center',opacity:pressed||!control.up ? .35 : 1})}>
+              <Ink size={24} color="#824323">+</Ink>
+            </Pressable>
+          </View>
+        </View>)}
+      </Row>
+    </View>
+    <View style={{paddingHorizontal:19,paddingVertical:12,borderRadius:28,backgroundColor:'#FFFCF7',gap:3}}>
+      <Row spread gap={4}>
+        <Row gap={9}>
+          <Ink size={21} weight="bold" color="#35241D">分段注水</Ink>
+          <Ink size={15} color="#87624A">{ui.done+'/3'}</Ink>
+        </Row>
+        <Pressable accessibilityRole="button" accessibilityLabel={ui.adjust?'完成调整':'调整占比'} onPress={()=>ui.setAdjust(!ui.adjust)} style={{minHeight:48,justifyContent:'center'}}>
+          <Ink size={15} color="#904621" weight="medium">{ui.adjust?'完成调整':'调整占比'}</Ink>
+        </Pressable>
+      </Row>
+      <View style={{flexDirection:'row',gap:4,marginBottom:5}}>
+        {ui.shares.map((share,i)=><View key={i} style={{flex:share,height:8,borderRadius:8,backgroundColor:ui.steps[i]?'#247564':['#F0B478','#A6582E','#663928'][i]}}/>)}
+      </View>
+      {ui.stages.map((stage,i)=><View key={stage} style={{borderBottomWidth:i===2?0:1,borderColor:'#F0E6DB'}}>
+        {ui.adjust?<Row spread gap={1} style={{minHeight:53}}>
+          <Ink size={15} weight="medium">{stage}</Ink>
+          <Pressable accessibilityLabel={'减少'+stage+'占比'} disabled={ui.shares[i]<=5} onPress={()=>ui.split(i,-5)} style={{width:45,height:50,justifyContent:'center',alignItems:'center'}}><Ink color="#914723" size={23}>−</Ink></Pressable>
+          <Ink size={17} weight="bold">{ui.shares[i]+'%'}</Ink>
+          <Pressable accessibilityLabel={'增加'+stage+'占比'} disabled={ui.shares[i]>=90} onPress={()=>ui.split(i,5)} style={{width:45,height:50,justifyContent:'center',alignItems:'center'}}><Ink color="#914723" size={23}>+</Ink></Pressable>
+          <Ink size={15} color="#704A36">{ui.format(ui.water[i])+' ml'}</Ink>
+        </Row>:<Pressable accessibilityRole="checkbox" accessibilityState={{checked:ui.steps[i]}} accessibilityLabel={stage+'注水 '+ui.format(ui.water[i])+' 毫升'} onPress={()=>ui.step(i)} style={({pressed})=>({flexDirection:'row',height:54,alignItems:'center',gap:12,opacity:pressed ? .55 : 1})}>
+          <View style={{borderRadius:15,height:26,width:26,borderWidth:1.5,alignItems:'center',justifyContent:'center',backgroundColor:ui.steps[i]?'#247564':'#FFFDF9',borderColor:ui.steps[i]?'#247564':'#C2A28B'}}>
+            {ui.steps[i]&&<Svg width={18} height={18}><Path d="M3 9L7 13L15 5" stroke="#FFFFFF" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" fill="none"/></Svg>}
+          </View>
+          <Ink size={16} weight="medium" color={ui.steps[i]?'#247564':'#39251B'}>{stage}</Ink>
+          <Ink size={14} color="#806453">{ui.shares[i]+'%'}</Ink>
+          <View style={{flex:1}}/>
+          <Ink size={22} weight="bold" color={ui.steps[i]?'#247564':'#39251B'}>{ui.format(ui.water[i])}<Ink size={14} color="#775642"> ml</Ink></Ink>
+        </Pressable>}
+      </View>)}
+      {ui.done===0&&!ui.adjust?<Row spread gap={5} style={{backgroundColor:'#F3EBE1',paddingHorizontal:12,minHeight:49,marginTop:4,borderRadius:17}}>
+        <Ink size={14} color="#785039">累计水量</Ink>
+        <Ink size={15} color="#573320" weight="medium">{ui.format(ui.water[0])+'  →  '+ui.format(ui.water[0]+ui.water[1])+'  →  '+ui.total+' ml'}</Ink>
+      </Row>:<Pressable accessibilityRole="button" accessibilityLabel={ui.adjust?'确认配比':ui.done===3?'新一杯':'重新冲煮'} onPress={()=>{if(!ui.adjust)ui.clear();ui.setAdjust(false)}} style={({pressed})=>({minHeight:49,marginTop:4,alignItems:'center',justifyContent:'center',borderRadius:17,backgroundColor:'#462A20',opacity:pressed ? .72 : 1})}>
+        <Ink size={16} weight="medium" color="#FFF6EC">{ui.adjust?'确认配比':ui.done===3?'新一杯':'重新冲煮'}</Ink>
+      </Pressable>}
+    </View>
+    <Tile material="glass" radius={28} pad={10}>
+      <Row spread gap={2}>
+        <props.Shortcut id="com.android.deskclock" label="时钟" size={44} tone="dark" />
+        <props.Shortcut id="com.android.calendar" label="日历" size={44} tone="dark" />
+        <props.Shortcut id="com.android.settings" label="设置" size={44} tone="dark" />
+        <AppMenu onPress={props.openAllApps} size={44} />
+      </Row>
+    </Tile>
+  </ScrollView>
+</Canvas>

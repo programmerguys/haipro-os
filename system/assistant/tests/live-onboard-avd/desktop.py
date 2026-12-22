@@ -16,10 +16,23 @@ def atomic(path, text):
     temp.replace(path)
 
 
+def stage_kit(app):
+    """Ship exactly the same library that the generated source was typechecked with."""
+    target = app/'livekit'
+    target.mkdir(exist_ok=True)
+    for origin in sorted((APP/'livekit').iterdir()):
+        if origin.suffix not in ('.ts', '.tsx') or '.test.' in origin.name:
+            continue
+        dest = target/origin.name
+        if not dest.exists() or origin.read_bytes() != dest.read_bytes():
+            atomic(dest, origin.read_text())
+
+
 def stage(src, ticket, code=None):
     """Link a checked TSX module into this test snapshot, without rewriting its UI."""
     if type(ticket) is not int or ticket < 0:
         raise ValueError('Invalid revision')
+    stage_kit(src.parent)
     home = src.parent/'livehome'
     for folder, names in [(src, ('contract.ts','OnboardSurface.tsx','GenerationHost.tsx','guided.ts')),
                           (home, ('LiveHomeRoot.tsx','PersonalDesktop.tsx','desktopContract.ts'))]:

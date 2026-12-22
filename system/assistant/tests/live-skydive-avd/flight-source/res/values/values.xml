@@ -1,0 +1,33 @@
+<resources>
+    <style name="Journey" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#1859CC</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">#F4F7FC</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <item type="id" name="orders" />
+    <item type="id" name="ticket" />
+    <item type="id" name="order_card" />
+    <item type="id" name="back" />
+    <item type="id" name="home_screen" />
+    <item type="id" name="orders_screen" />
+    <item type="id" name="detail_screen" />
+    <item type="id" name="flight" />
+    <item type="id" name="date" />
+    <item type="id" name="from" />
+    <item type="id" name="to" />
+    <item type="id" name="origin" />
+    <item type="id" name="destination" />
+    <item type="id" name="originCode" />
+    <item type="id" name="destinationCode" />
+    <item type="id" name="originTerminal" />
+    <item type="id" name="destinationTerminal" />
+    <item type="id" name="depart" />
+    <item type="id" name="arrive" />
+    <item type="id" name="duration" />
+</resources>

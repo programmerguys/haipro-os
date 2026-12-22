@@ -1,0 +1,37 @@
+export function Artwork({level=0,size=180}={}) {
+  return (
+    <Svg width={size} height={size*156/144} viewBox="0 0 144 156">
+      <Defs>
+        <LinearGradient id="ceramic" x1="0%" y1="30%" x2="100%" y2="20%">
+          <Stop offset="0" stopColor="#CE9B73"/>
+          <Stop offset=".48" stopColor="#FFF4E3"/>
+          <Stop offset="1" stopColor="#F0BA80"/>
+        </LinearGradient>
+        <LinearGradient id="carafe" x1="0%" y1="0%" x2="100%" y2="0%">
+          <Stop offset="0" stopColor="#FFEFDC" stopOpacity={.58}/>
+          <Stop offset=".28" stopColor="#FFF1DC" stopOpacity={.08}/>
+          <Stop offset=".74" stopColor="#E1AB80" stopOpacity={.32}/>
+          <Stop offset="1" stopColor="#FFEDCF" stopOpacity={.63}/>
+        </LinearGradient>
+      </Defs>
+      <Ellipse cx={74} cy={148} rx={57} ry={5} fill="#240E08" opacity={.38}/>
+      <Path d="M93 87 C136 70 140 119 105 125" stroke="#FADDBB" strokeWidth={7} fill="none"/>
+      <Path d="M91 87 C137 69 141 118 104 126" stroke="#FFFDF9" strokeOpacity={.72} strokeWidth={2} fill="none"/>
+      <Path d="M40 81 L93 81 Q95 98 103 111 C116 135 109 146 97 146 H35 Q18 145 27 122 L42 91 L32 83 Z" fill="url(#carafe)" stroke="#FFDBB1" strokeWidth={2}/>
+      <Path d={'M'+(30+(level*.37))+' '+(139-level)+' Q68 '+(134-level)+' '+(104-(level*.37))+' '+(139-level)+' Q110 143 95 143 H39 Q29 143 30 '+(139-level)+'Z'} fill="#371611"/>
+      <Ellipse cx={67} cy={139-level} rx={37-level*.37} ry={3.6} fill="#C58448"/>
+      <Path d="M43 109 L33 132 M48 99 L46 103" stroke="#FFF6DF" strokeWidth={3} strokeLinecap="round" opacity={.7}/>
+      <Path d="M83 99 H91 M83 107 H94 M83 115 H98" stroke="#FFF3DF" strokeWidth={1.6} opacity={.8}/>
+      <Path d="M67 86 Q59 97 67 98 Q75 97 67 86" fill="#FFD49C"/>
+      <Path d="M103 35 C137 24 126 62 91 59" fill="none" stroke="#F8D8B5" strokeWidth={6}/>
+      <Path d="M16 28 L116 28 L78 75 H54 Z" fill="url(#ceramic)"/>
+      <Path d="M33 32 L59 70 M49 34 L63 70 M66 34 V70 M84 34 L70 70 M100 32 L74 70" stroke="#9B5E37" strokeWidth={2} opacity={.3}/>
+      <Ellipse cx={66} cy={28} rx={51} ry={8} fill="#FFF2DB"/>
+      <Ellipse cx={66} cy={28} rx={44} ry={5.6} fill="#5C301A"/>
+      <Ellipse cx={66} cy={28} rx={31} ry={3.4} fill="#AA6135"/>
+      <Path d="M39 74 H95 Q101 78 97 81 H36 Q33 77 39 74" fill="#F7E3C6"/>
+      <Path d="M68 28 C65 19 74 13 72 1" fill="none" stroke="#F8DEB9" strokeLinecap="round" strokeWidth={2.8}/>
+      <Path d="M85 22 L89 16 M52 21 L47 16" stroke="#F8DEB9" strokeLinecap="round" strokeWidth={1.7}/>
+    </Svg>
+  )
+}

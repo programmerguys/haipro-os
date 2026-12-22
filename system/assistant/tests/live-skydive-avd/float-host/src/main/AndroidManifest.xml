@@ -1,0 +1,27 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.VIBRATE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove"/>
+    <queries>
+        <provider android:authorities="org.agentos.assistant.permissions" />
+    </queries>
+    <application android:name=".FloatApp" android:allowBackup="false" android:usesCleartextTraffic="false"
+                 android:theme="@style/FloatTheme" android:label="悬浮工具">
+        <activity android:name=".MainActivity" android:exported="true" android:excludeFromRecents="true" />
+        <provider android:name=".GenerationSettings" android:exported="true"
+                  android:authorities="org.haipro.liveos.floatqa.settings" />
+        <activity android:name=".SettingsActivity" android:exported="true"
+                  android:theme="@style/GenerationTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".FloatService" android:exported="false" android:foregroundServiceType="shortService"/>
+    </application>
+</manifest>

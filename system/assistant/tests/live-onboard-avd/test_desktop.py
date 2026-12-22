@@ -30,6 +30,8 @@ class Handoff(unittest.TestCase):
             src.mkdir()
             app.mkdir()
             desktop.stage(src,7,'model output')
+            self.assertEqual((src.parent/'livekit/index.ts').read_bytes(),(desktop.APP/'livekit/index.ts').read_bytes())
+            self.assertFalse(list((src.parent/'livekit').glob('*.test.*')))
             self.assertEqual((app/'GeneratedDesktop.tsx').read_text(),'model output')
             self.assertIn('revision: 7',(app/'desktopProgram.ts').read_text())
             desktop.stage(src,8)
