@@ -9,6 +9,7 @@ import {BackHandler, Pressable, StatusBar, StyleSheet, Text, View} from 'react-n
 import {useLocales} from 'expo-localization';
 import {languageFor, type Language} from '../i18n';
 import {useHotBundleFirstFrame} from '../native/hotBundle';
+import SysAppsProgram from '../livemdx/SysApps';
 import CalcApp from './CalcApp';
 import ClockApp from './ClockApp';
 import FilesApp from './FilesApp';
@@ -70,25 +71,36 @@ export function SysApps({route, topInset = 24, bottomInset = 16, bridge, lock, l
 
   const go = (app: SysApp) => setNav(n => navigate(n, app));
 
+  const activeTool = <>
+    {nav.app === 'clock' ? <ClockApp t={t} text={text}/> : null}
+    {nav.app === 'calc' ? <CalcApp t={t} text={text} bridge={bridge}/> : null}
+    {nav.app === 'files' ? <FilesApp t={t} text={text} bridge={bridge} backRef={filesBack}/> : null}
+    {nav.app === 'settings' ? <SettingsApp t={t} text={text} bridge={bridge} lock={lock} theme={theme}/> : null}
+  </>;
+
   return <View style={[styles.root, {backgroundColor: t.page, paddingTop: topInset}]} testID="live-sys-apps">
     <StatusBar barStyle={t.statusBar}/>
-    <Text style={[styles.title, {color: t.ink}]} accessibilityRole="header">{text[`tab_${nav.app}`]}</Text>
-    <View style={styles.body}>
-      {nav.app === 'clock' ? <ClockApp t={t} text={text}/> : null}
-      {nav.app === 'calc' ? <CalcApp t={t} text={text} bridge={bridge}/> : null}
-      {nav.app === 'files' ? <FilesApp t={t} text={text} bridge={bridge} backRef={filesBack}/> : null}
-      {nav.app === 'settings' ? <SettingsApp t={t} text={text} bridge={bridge} lock={lock} theme={theme}/> : null}
-    </View>
-    <View style={[styles.tabs, {borderColor: t.hairline, paddingBottom: bottomInset}]} accessibilityRole="tablist">
-      {SYS_APPS.map(app => {
-        const selected = app === nav.app;
-        return <Pressable key={app} accessibilityRole="tab" accessibilityState={{selected}} testID={`live-tab-${app}`}
-          onPress={() => go(app)} style={styles.tab}>
-          <View style={[styles.tabMark, {backgroundColor: selected ? t.accent : 'transparent'}]}/>
-          <Text style={[styles.tabText, {color: selected ? t.ink : t.secondary, fontWeight: selected ? '700' : '500'}]}>{text[`tab_${app}`]}</Text>
-        </Pressable>;
-      })}
-    </View>
+    {SysAppsProgram ? (
+      <View style={{flex: 1, paddingBottom: bottomInset}}>
+        <SysAppsProgram app={nav.app} apps={SYS_APPS} go={go} onBack={onBack} activeTool={activeTool}
+          bridge={bridge} lock={lock} text={text} tokens={t} language={language} theme={theme} />
+      </View>
+    ) : <>
+      <Text style={[styles.title, {color: t.ink}]} accessibilityRole="header">{text[`tab_${nav.app}`]}</Text>
+      <View style={styles.body}>
+        {activeTool}
+      </View>
+      <View style={[styles.tabs, {borderColor: t.hairline, paddingBottom: bottomInset}]} accessibilityRole="tablist">
+        {SYS_APPS.map(app => {
+          const selected = app === nav.app;
+          return <Pressable key={app} accessibilityRole="tab" accessibilityState={{selected}} testID={`live-tab-${app}`}
+            onPress={() => go(app)} style={styles.tab}>
+            <View style={[styles.tabMark, {backgroundColor: selected ? t.accent : 'transparent'}]}/>
+            <Text style={[styles.tabText, {color: selected ? t.ink : t.secondary, fontWeight: selected ? '700' : '500'}]}>{text[`tab_${app}`]}</Text>
+          </Pressable>;
+        })}
+      </View>
+    </>}
   </View>;
 }
 

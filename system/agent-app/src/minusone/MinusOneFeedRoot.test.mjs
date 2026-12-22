@@ -149,6 +149,7 @@ test('fresh snapshots only evaluate changed rows and preserve expanded state by 
     expo: {requireOptionalNativeModule: () => ({feedAction: async (...args) => { actions.push(args); return null; }})},
     'expo-localization': {useLocales: () => []},
     '../i18n': {languageFor: tag => tag},
+    '../livemdx/MinusOne': {__esModule: true, default: null},
     '../chat/useMotionAllowed': {useMotionAllowed: () => allowed},
     '../motion/ProgramRegion': {ProgramRegion: () => null},
     './feedMotion': motion,

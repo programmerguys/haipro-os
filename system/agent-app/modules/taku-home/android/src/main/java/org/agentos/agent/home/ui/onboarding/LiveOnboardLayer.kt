@@ -33,6 +33,7 @@ import java.lang.ref.WeakReference
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.agentos.agent.home.livehome.HomeFrameHold
 import org.agentos.agent.home.livehome.LiveHomeHost
 import org.agentos.agent.home.onboarding.OnboardingRepository
 
@@ -44,6 +45,7 @@ internal class LiveOnboardMount {
   val phase = MutableStateFlow(Phase.STARTING)
   private var reactHost: ReactHost? = null
   private var surface: ReactSurface? = null
+  private var frameHold: HomeFrameHold? = null
   // ReactHost restarts the same attached surface on a bundle reload. Require a fresh ready signal.
   private val beforeReload: () -> Unit = { phase.compareAndSet(Phase.READY, Phase.STARTING) }
 
@@ -67,7 +69,13 @@ internal class LiveOnboardMount {
       surface = created
       val view = checkNotNull(created.view)
       val task = created.start()
-      if (!task.isFaulted() && !task.isCancelled()) return view
+      if (!task.isFaulted() && !task.isCancelled()) {
+        frameHold = HomeFrameHold(activity, view,
+          visible = { isCurrent() && phase.value != Phase.FALLBACK },
+          ready = { phase.value == Phase.READY &&
+            view.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_AUTO })
+        return view
+      }
     } catch (_: RuntimeException) {
       // Home must remain usable even if its shared ReactHost cannot start.
     }
@@ -79,6 +87,8 @@ internal class LiveOnboardMount {
     synchronized(Companion) {
       if (current?.get() === this) current = null
     }
+    frameHold?.dispose()
+    frameHold = null
     reactHost?.removeBeforeDestroyListener(beforeReload)
     reactHost = null
     val old = surface ?: return

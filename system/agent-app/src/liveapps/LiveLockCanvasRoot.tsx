@@ -14,6 +14,7 @@ import {AppState, Pressable, StyleSheet, Text, View, type GestureResponderEvent}
 import {useLocales} from 'expo-localization';
 import {languageFor, type Language} from '../i18n';
 import {useHotBundleFirstFrame} from '../native/hotBundle';
+import LockProgram from '../livemdx/Lock';
 import {isSwipeUp, lockLines, msToNextMinute} from './clockModel';
 import {LIVE_COPY} from './liveCopy';
 import {lockCanvas} from './liveAppsNative';
@@ -104,26 +105,35 @@ export function LockCanvas({theme: initialTheme, topInset = 48, bottomInset = 32
   const agentLabel = text[`agent_${status.agent}`];
 
   return <View style={[styles.root, {backgroundColor: t.page, paddingTop: topInset, paddingBottom: bottomInset}]} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} testID="live-lock-canvas">
-    <View style={styles.top}>
-      <Text style={[styles.date, {color: t.secondary}]} accessibilityRole="header">{lines.date}</Text>
-      <Text style={[styles.time, {color: t.ink, fontWeight: t.displayWeight}]} adjustsFontSizeToFit numberOfLines={1}>{lines.time}</Text>
-      {theme === 'swiss' ? <View style={[styles.rule, {backgroundColor: t.accent}]}/> : <View style={[styles.rule, {backgroundColor: t.hairline}]}/>}
-    </View>
-
-    <View style={styles.middle}>
-      <View style={styles.agentRow}>
-        <View style={[styles.dot, {backgroundColor: status.agent === 'needs-you' ? t.accent : status.agent === 'offline' ? t.hairline : t.ink}]}/>
-        <Text style={[styles.agent, {color: t.ink}]}>{agentLabel}</Text>
+    {LockProgram ? (
+      <View style={styles.generated} pointerEvents="none" accessible
+        accessibilityLabel={[lines.time, lines.date, agentLabel, status.headline, ...status.todos.map(row => row.title)].filter(Boolean).join(', ')}>
+        <View style={styles.generated} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <LockProgram theme={theme} tokens={t} language={language} status={status}
+            agentLabel={agentLabel} time={lines.time} date={lines.date} />
+        </View>
       </View>
-      {status.headline ? <Text style={[styles.headline, {color: t.secondary}]} numberOfLines={2}>{status.headline}</Text> : null}
-      <View style={styles.todos}>
-        {status.todos.map((todo, i) => <View key={`${i}:${todo.title}`} style={[styles.capsule, {borderColor: t.hairline, backgroundColor: t.surface, borderRadius: t.radius ? 999 : 0}]}>
-          {todo.due ? <Text style={[styles.due, {color: t.secondary}]}>{todo.due}</Text> : null}
-          <Text style={[styles.todo, {color: t.ink}]} numberOfLines={1}>{todo.title}</Text>
-        </View>)}
+    ) : <>
+      <View style={styles.top}>
+        <Text style={[styles.date, {color: t.secondary}]} accessibilityRole="header">{lines.date}</Text>
+        <Text style={[styles.time, {color: t.ink, fontWeight: t.displayWeight}]} adjustsFontSizeToFit numberOfLines={1}>{lines.time}</Text>
+        {theme === 'swiss' ? <View style={[styles.rule, {backgroundColor: t.accent}]}/> : <View style={[styles.rule, {backgroundColor: t.hairline}]}/>}
       </View>
-    </View>
 
+      <View style={styles.middle}>
+        <View style={styles.agentRow}>
+          <View style={[styles.dot, {backgroundColor: status.agent === 'needs-you' ? t.accent : status.agent === 'offline' ? t.hairline : t.ink}]}/>
+          <Text style={[styles.agent, {color: t.ink}]}>{agentLabel}</Text>
+        </View>
+        {status.headline ? <Text style={[styles.headline, {color: t.secondary}]} numberOfLines={2}>{status.headline}</Text> : null}
+        <View style={styles.todos}>
+          {status.todos.map((todo, i) => <View key={`${i}:${todo.title}`} style={[styles.capsule, {borderColor: t.hairline, backgroundColor: t.surface, borderRadius: t.radius ? 999 : 0}]}>
+            {todo.due ? <Text style={[styles.due, {color: t.secondary}]}>{todo.due}</Text> : null}
+            <Text style={[styles.todo, {color: t.ink}]} numberOfLines={1}>{todo.title}</Text>
+          </View>)}
+        </View>
+      </View>
+    </>}
     <Pressable accessibilityRole="button" accessibilityLabel={text.swipeHintA11y} testID="live-lock-unlock"
       onPress={() => handBack('tap')} hitSlop={12} style={styles.bottom}>
       <View style={[styles.handle, {backgroundColor: t.ink}]}/>
@@ -148,6 +158,7 @@ class LockCanvasBoundary extends React.Component<{bridge: LockCanvasBridge; chil
 
 const styles = StyleSheet.create({
   root: {flex: 1, paddingHorizontal: 28, justifyContent: 'space-between'},
+  generated: {flex: 1, overflow: 'hidden'},
   top: {},
   date: {fontSize: 15, letterSpacing: 0.4, fontVariant: ['tabular-nums']},
   time: {fontSize: 112, lineHeight: 120, letterSpacing: -4, fontVariant: ['tabular-nums'], includeFontPadding: false},

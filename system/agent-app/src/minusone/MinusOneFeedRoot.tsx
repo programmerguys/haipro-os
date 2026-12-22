@@ -7,6 +7,7 @@ import Svg, {Path} from 'react-native-svg';
 import {languageFor} from '../i18n';
 import {useMotionAllowed} from '../chat/useMotionAllowed';
 import {ProgramRegion} from '../motion/ProgramRegion';
+import MinusOneProgram from '../livemdx/MinusOne';
 import TodayContent from './Today';
 import {useFeedContinuity, type FeedContinuity} from './useFeedContinuity';
 import {useLiveData} from '../liveshell/useLiveData';
@@ -249,6 +250,15 @@ function FeedPage({lang, session}: {lang: keyof typeof copy; session?: string}) 
       finish();
     }
   }, [motion, beginAction, setRemoved]);
+  if (MinusOneProgram) {
+    return <MinusOneProgram lang={lang} labels={labels} updates={feed.updates} status={feed.status}
+      topInset={feedTop(StatusBar.currentHeight)} motion={motion} scrollProps={scrollProps} listRef={list}
+      change={change} canChange={!!home?.feedAction} failed={failed} removed={removed}
+      clearFailure={() => setFailed(false)} clearUndo={() => setRemoved(null)}
+      today={<Today zh={lang === 'zh'} />}
+      before={<ProgramRegion target="feed" gap={12} onOccupied={setAbove} />}
+      after={<ProgramRegion target="feed.end" gap={12} onOccupied={setBelow} />} />;
+  }
   const status = feed.status === 'error' ? labels.unavailable :
     feed.status === 'loading' ? labels.loading : feed.updates.length || removed || above || below ? null : labels.empty;
   return (

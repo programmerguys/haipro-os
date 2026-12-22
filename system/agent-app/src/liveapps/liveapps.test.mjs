@@ -442,11 +442,20 @@ test('both roots are registered, report their first frame, and have a fallback b
 });
 
 test('liveapps stays isolated: no expo-router, and no imports from livehome/, liveshell/ or hotbundle internals', () => {
+  const presentations = {
+    'LiveLockCanvasRoot.tsx': '../livemdx/Lock',
+    'LiveSysAppsRoot.tsx': '../livemdx/SysApps',
+  };
+  for (const [file, destination] of Object.entries(presentations)) {
+    assert.ok(sources[file].includes("from '" + destination + "'"));
+    const program = read(destination + '.tsx');
+    assert.doesNotMatch(program, /from ['"](?:expo-router|\.\.\/(?:livehome|liveshell|hotbundle)\/)/, file);
+  }
   for (const [file, text] of Object.entries(sources)) {
     assert.doesNotMatch(text, /from 'expo-router'/, file);
     assert.doesNotMatch(text, /from '\.\.\/(livehome|liveshell|hotbundle)\//, file);
     for (const m of text.matchAll(/from '(\.\.\/[^']+)'/g)) {
-      assert.ok(['../i18n', '../native/hotBundle'].includes(m[1]), `${file} imports ${m[1]}`);
+      assert.ok(['../i18n', '../native/hotBundle'].includes(m[1]) || presentations[file] === m[1], `${file} imports ${m[1]}`);
     }
   }
 });

@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, StyleSheet, View} from 'react-native';
 import {useLocalSearchParams} from 'expo-router';
+import ChatProgram from '../livemdx/Chat';
 import {AgentChatScreen} from '../components/AgentChatScreen';
 import {useAgentController} from '../hooks/useAgentController';
 import {useTakuFonts} from '../theme/useTakuFonts';
@@ -10,6 +11,13 @@ import {RouterChatHost} from '../chat/RouterChatHost';
 import {renderChatMarkdown, useChatCardRenderer} from '../chat/chatRenderers';
 import {collapseToIsland, launchDraft, onDraft} from '../native/agent';
 import {appendHomeDrafts} from '../chat/homeDraft';
+
+// A visual error must never restart the controller or replace its live thread.
+class ChatViewBoundary extends React.Component<{children: React.ReactNode; fallback: React.ReactNode}, {failed: boolean}> {
+  state = {failed: false};
+  static getDerivedStateFromError() { return {failed: true}; }
+  render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
 
 export default function AgentScreen() {
   const appearance = useChatAppearance();
@@ -63,9 +71,15 @@ export default function AgentScreen() {
   // A background switch remounts the chat's views (not the controller, so the draft and thread stay),
   // so every surface, the native window tint included, takes the new palette at once.
   // Inline `prompt:` micro-buttons in replies send through the controller, like a typed message.
+  const viewProps = {...controller, renderMarkdown: renderChatMarkdown, renderCard, onCollapse: collapse,
+    initialSidebar: sidebar === '1'};
+  const stockChat = <AgentChatScreen key={appearance} {...viewProps} />;
   return <RouterChatHost><InlinePromptContext.Provider value={controller.onSendPrompt}>
-    <AgentChatScreen key={appearance} {...controller} renderMarkdown={renderChatMarkdown} renderCard={renderCard} onCollapse={collapse}
-      initialSidebar={sidebar === '1'}/>
+    {ChatProgram ? (
+      <ChatViewBoundary key={appearance} fallback={stockChat}>
+        <ChatProgram {...viewProps} stockChat={stockChat} />
+      </ChatViewBoundary>
+    ) : stockChat}
   </InlinePromptContext.Provider></RouterChatHost>;
 }
 

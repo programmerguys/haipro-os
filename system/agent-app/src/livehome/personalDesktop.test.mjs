@@ -68,3 +68,19 @@ test('two quick writes finish in the order they were submitted', async () => {
   await Promise.all([one, two]);
   assert.deepEqual(await store.read(), {n: 2});
 });
+
+test('echoed state keeps the same snapshot and does not cause a second write', async () => {
+  const db = storage();
+  let writes = 0;
+  const put = db.setItem;
+  db.setItem = async (...args) => { writes++; return put(...args); };
+  const store = desktopStore(db, 'flight');
+  const pending = store.write({checks: [true, false]});
+  const echo = store.write({checks: [true, false]});
+  const accepted = await pending;
+  assert.equal(await echo, accepted);
+  assert.equal(await store.read(), accepted);
+  assert.equal(writes, 1);
+  assert.notEqual(await store.write({checks: [true, true]}), accepted);
+  assert.equal(writes, 2);
+});

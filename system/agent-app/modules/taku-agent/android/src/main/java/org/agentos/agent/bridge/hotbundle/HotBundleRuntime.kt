@@ -73,6 +73,21 @@ object HotBundleRuntime {
    * instead of being restarted in place: the -1 page's broker (see [ReloadParticipant]).
    */
   private val reloadParticipants = ReloadParticipants { message, error -> Log.w(TAG, message, error) }
+  /** Before ReactHost clears attached views. False on recovery, which must reveal the fallback. */
+  internal fun observeSurfaceReload(onStart: (Boolean) -> Unit): () -> Unit {
+    val observer = object : ReloadParticipant {
+      override fun beforeReload() {
+        val cut = coordinator?.timeline
+        val launch = plan
+        onStart(cut != null && launch?.trial == true && launch.buildId == cut.buildId &&
+          cut.at(HotCutTimeline.DESTROY) == null)
+      }
+      override fun afterReload() = Unit
+    }
+    reloadParticipants.add(observer)
+    return { reloadParticipants.remove(observer) }
+  }
+
   private val minusOneReloads = object : ReloadParticipant {
     override fun beforeReload() = org.agentos.agent.bridge.surface.MinusOneReloads.beforeReload()
     override fun afterReload() = org.agentos.agent.bridge.surface.MinusOneReloads.afterReload()
@@ -677,4 +692,9 @@ private class AndroidFsVerity(context: Context) : FsVerity {
   override fun digest(file: File): String? = try {
     (digestOf?.invoke(manager, file) as? ByteArray)?.let(::hex)
   } catch (_: Exception) { null }
+}
+
+/** Surface owners receive only the reload notification, never slot state or mutation APIs. */
+object SurfaceReloads {
+  fun observe(onStart: (Boolean) -> Unit): () -> Unit = HotBundleRuntime.observeSurfaceReload(onStart)
 }

@@ -51,6 +51,7 @@ class LiveHomeHost private constructor(
     private set
 
   private var surface: ReactSurface? = null
+  private var frameHold: HomeFrameHold? = null
   private val main = Handler(Looper.getMainLooper())
   private val watchdog = Runnable {
     if (live && !ready) {
@@ -72,7 +73,12 @@ class LiveHomeHost private constructor(
       created.start()
       surface = created
       if (!watching) { watching = true; main.postDelayed(watchdog, LiveHomeSwitch.FIRST_FRAME_TIMEOUT_MS) }
-      created.view?.also { (it.parent as? ViewGroup)?.removeView(it) } ?: run { fail("no-surface-view"); null }
+      created.view?.also { view ->
+        (view.parent as? ViewGroup)?.removeView(view)
+        if (!initialProps.getBoolean("calendar")) {
+          frameHold = HomeFrameHold(activity, view, visible = { live }, ready = { ready })
+        }
+      } ?: run { fail("no-surface-view"); null }
     } catch (e: RuntimeException) {
       Log.e(TAG, "cannot start $COMPONENT", e)
       fail("surface-start")
@@ -105,6 +111,7 @@ class LiveHomeHost private constructor(
   private fun fallBack() {
     if (!live) return
     live = false
+    frameHold?.clear()
     // The golden native desktop is light: its dark status bar icons come back with it, whichever path got here.
     LiveStatusBar.reset()
     main.removeCallbacks(watchdog)
@@ -113,6 +120,8 @@ class LiveHomeHost private constructor(
   }
 
   private fun stopSurface() {
+    frameHold?.dispose()
+    frameHold = null
     val old = surface ?: return
     surface = null
     runCatching { old.stop() }
