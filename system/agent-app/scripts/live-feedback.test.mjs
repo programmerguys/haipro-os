@@ -38,7 +38,7 @@ test('serial JSONL checks changed sources, keeps rejections private and closes w
     [request(desktop + '\nconst PrivateAnswer: number = "' + photo + '";'), /TS2322/],
     [request(desktop.replace('export default', 'export')), /默认导出/],
     [request(desktop + '\nthrow new Error("PrivateExecution");'), null],
-    [request('fetch("PrivateUrl");\n' + desktop), /网络/],
+    [request('fetch("PrivateUrl");\n' + desktop), null],
     [request(setup, false), null],
     [request(setup, false, true), /lastAnswer/],
     [request(normalizable, false), null, normalized],

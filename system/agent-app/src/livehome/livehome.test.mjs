@@ -472,7 +472,7 @@ test('the base build ships no personal layout, and only an owned desktop can rep
 
 test('the page adds nothing to the stock desktop: no header, clock, search, dock, mode switch or edge fade', () => {
   // subpages/ holds the boards an agent adds beside the icon page (empty registry as shipped: subpages.test.mjs).
-  const personalHost = ['PersonalDesktop.tsx', 'desktopContract.ts', 'desktopProgram.ts', 'personalDesktop.test.mjs'];
+  const personalHost = ['PersonalDesktop.tsx', 'desktopContract.ts', 'desktopProgram.ts', 'desktopShortcuts.test.mjs', 'personalDesktop.test.mjs'];
   assert.deepEqual(readdirSync(here).sort(), [
     ...PAGE_FILES, ...personalHost, 'livehome.test.mjs', 'shots', 'subpages', 'subpages.test.mjs',
   ].sort());
