@@ -5,6 +5,9 @@ import {
   extractAndValidateHtml,
   normalizeWidgetBody,
   compileValidatedRegions,
+  normalizeIconMatrix,
+  extractAndStripRnIcon,
+  extractHtmlIcon,
 } from './widget_bridge.mjs';
 
 test('dual-engine routing sends creative/interactive apps to HTML5 and calculators to RN', () => {
@@ -55,4 +58,59 @@ test('compileValidatedRegions no longer requires Scrub or Next', async () => {
     false,
   );
   assert.deepEqual(Object.keys(result.finalMod), ['work']);
+});
+
+test('normalizeIconMatrix validates 8x8 dot matrix and silently rejects invalid inputs', () => {
+  const valid = '......../..####../.#....#./.#.**#../.#....#./..####../...##.../........';
+  assert.equal(normalizeIconMatrix(valid), valid);
+  // Tolerates spaces around delimiters, pipes, aliases
+  const spaced = '........ | ..XXXX.. | .#....#. | .#.**#.. | .#....#. | ..####.. | ...##... | ........';
+  assert.equal(normalizeIconMatrix(spaced), valid);
+  // Rejects wrong row count, wrong col count, illegal chars, all empty
+  assert.equal(normalizeIconMatrix('......../..####..'), null);
+  assert.equal(normalizeIconMatrix('......./..####../.#....#./.#.**#../.#....#./..####../...##.../........'), null);
+  assert.equal(normalizeIconMatrix('......../..####../.#..Z.#./.#.**#../.#....#./..####../...##.../........'), null);
+  assert.equal(normalizeIconMatrix('......../......../......../......../......../......../......../........'), null);
+  assert.equal(normalizeIconMatrix(''), null);
+  assert.equal(normalizeIconMatrix(null), null);
+});
+
+test('extractAndStripRnIcon and extractHtmlIcon parse icons cleanly without failing compile', async () => {
+  const icon = '......../..####../.#....#./.#.*..#./.#..*.#./.#....#./..####../........';
+  const rnRaw = `icon: ${icon}\nwork: <View><Text>咖啡</Text></View>`;
+  const stripped = extractAndStripRnIcon(rnRaw);
+  assert.equal(stripped.iconMatrix, icon);
+  assert.equal(stripped.text, 'work: <View><Text>咖啡</Text></View>');
+
+  const fakeCompiler = { compile: async (src) => Buffer.from(src) };
+  const compiled = await compileValidatedRegions(rnRaw, 1, {}, null, fakeCompiler, false);
+  assert.equal(compiled.iconMatrix, icon);
+  assert.deepEqual(Object.keys(compiled.finalMod), ['work']);
+
+  // Invalid RN icon silently downgrades to null and still strips the line cleanly.
+  const badCompiled = await compileValidatedRegions(
+    'icon: bad-garbage\nwork: <View><Text>自由卡片</Text></View>',
+    1,
+    {},
+    null,
+    fakeCompiler,
+    false,
+  );
+  assert.equal(badCompiled.iconMatrix, null);
+  assert.deepEqual(Object.keys(badCompiled.finalMod), ['work']);
+
+  // HTML first-line comment extraction + clean stripping from WebView HTML.
+  const htmlRaw = `<!-- icon: ${icon} -->\n<!DOCTYPE html><html><head></head><body><canvas></canvas></body></html>`;
+  assert.equal(extractHtmlIcon(htmlRaw), icon);
+  const cleanHtml = extractAndValidateHtml(htmlRaw);
+  assert.ok(cleanHtml.startsWith('<!DOCTYPE html>'));
+
+  // Missing/invalid HTML comment returns null.
+  assert.equal(extractHtmlIcon('<!DOCTYPE html><html><body>hi</body></html>'), null);
+  assert.equal(extractHtmlIcon('<!-- icon: invalid -->\n<!DOCTYPE html><html><body>hi</body></html>'), null);
+
+  // Saved pin preserves iconMatrix when reopening.
+  const pins = [{ id: 'pin-icon', engine: 'html', iconMatrix: icon, html: '<!DOCTYPE html><html><body><canvas></canvas></body></html>' }];
+  const spec = normalizeWidgetBody({ id: 'pin-icon', label: '画板', source: 'panel-pin', autoOpen: true }, pins);
+  assert.equal(spec.iconMatrix, icon);
 });

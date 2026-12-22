@@ -27,10 +27,12 @@ import org.json.JSONObject;
  * Positive int32be length, SHA-256 bytes, then UTF-8 source. Zero samples the clock.
  * -1, slot, turn (three int32be values) notifies JS of first model content.
  * -2, slot, turn, htmlLen (four int32be values), SHA-256 bytes, UTF-8 HTML loads HTML5 WebView. Events: JSONL.
+ * -3, slot, iconLen (three int32be values), UTF-8 normalized 8x8 iconMatrix updates the card header badge.
  */
 final class FastLane implements Closeable {
     private static final int MAX_SPLIT = 256 * 1024;
     private static final int MAX_HTML = 512 * 1024;
+    private static final int MAX_ICON = 256;
     private static final Pattern ENTRY = Pattern.compile(
         "^\\s*;globalThis\\.__liveFloat(?:Mount\\(([0-3]),function\\(React,require,exports\\)\\{|Fail\\(([0-3])\\);)");
     private final FloatApp app;
@@ -139,6 +141,20 @@ final class FastLane implements Closeable {
                 String html = new String(htmlBytes, StandardCharsets.UTF_8);
                 send("received", stamp + ",\"kind\":\"html\",\"sha256\":" + JSONObject.quote(sha));
                 owner.fastHtml(this, slot, turn, html, sha);
+                continue;
+            }
+            if (length == -3) {
+                int slot = stream.readInt();
+                int iconLen = stream.readInt();
+                if (slot < 0 || slot > 3 || iconLen < 1 || iconLen > MAX_ICON) {
+                    throw new IOException("ICON_FRAME");
+                }
+                byte[] iconBytes = new byte[iconLen];
+                stream.readFully(iconBytes);
+                String normalized = FloatService.normalizeIconMatrix(new String(iconBytes, StandardCharsets.UTF_8));
+                if (normalized != null) {
+                    owner.fastIcon(this, slot, normalized);
+                }
                 continue;
             }
             if (length < 0 || length > MAX_SPLIT) throw new IOException("SIZE");

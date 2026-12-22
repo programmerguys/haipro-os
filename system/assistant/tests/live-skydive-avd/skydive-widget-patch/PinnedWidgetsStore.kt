@@ -29,6 +29,7 @@ data class PinnedWidget(
   val texts: List<String> = emptyList(),
   val nextLabel: String = "",
   val regionsJson: String = "",
+  val iconMatrix: String? = null,
   val pinnedAt: Long = System.currentTimeMillis(),
   val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -52,10 +53,38 @@ data class PinnedWidget(
     if (regionsJson.isNotBlank()) {
       runCatching { JSONObject(regionsJson) }.getOrNull()?.let { obj.put("regions", it) }
     }
+    normalizeIconMatrix(iconMatrix)?.let { obj.put("iconMatrix", it) }
     return obj
   }
 
   companion object {
+    /** Validates and canonicalizes an 8×8 dot-matrix icon string (`/`-separated, `.` `#` `*`). */
+    fun normalizeIconMatrix(raw: String?): String? {
+      val cleaned = raw?.trim()?.trim('"', '\'', '`')?.trim() ?: return null
+      if (cleaned.isEmpty() || cleaned.length > 512) return null
+      val parts = cleaned
+        .split(Regex("""\s*(?:/|\||\r?\n)\s*"""))
+        .map { it.trim().replace(Regex("""\s+"""), "") }
+        .filter { it.isNotEmpty() }
+      if (parts.size != 8) return null
+      var lit = 0
+      val rows = ArrayList<String>(8)
+      for (row in parts) {
+        if (row.length != 8) return null
+        val sb = StringBuilder(8)
+        for (ch in row) {
+          when (ch) {
+            '.', '0', '_' -> sb.append('.')
+            '#', 'X', 'x', '1' -> { sb.append('#'); lit++ }
+            '*', 'o', 'O', '!', '2' -> { sb.append('*'); lit++ }
+            else -> return null
+          }
+        }
+        rows.add(sb.toString())
+      }
+      return if (lit > 0) rows.joinToString("/") else null
+    }
+
     fun fromJson(obj: JSONObject, existing: PinnedWidget? = null): PinnedWidget? {
       val id = obj.optString("id").trim().ifEmpty { existing?.id.orEmpty() }
       if (id.isEmpty() || id.length > 128) return null
@@ -109,6 +138,12 @@ data class PinnedWidget(
       val nextLabel = obj.optString("nextLabel").trim().ifEmpty { existing?.nextLabel.orEmpty() }.take(32)
       val regionsObj = obj.optJSONObject("regions")
       val regionsJson = if (regionsObj != null && regionsObj.length() > 0) regionsObj.toString() else (existing?.regionsJson.orEmpty())
+      val incomingIcon = if (obj.has("iconMatrix") && !obj.isNull("iconMatrix")) {
+        normalizeIconMatrix(obj.optString("iconMatrix"))
+      } else {
+        null
+      }
+      val iconMatrix = incomingIcon ?: normalizeIconMatrix(existing?.iconMatrix)
       val now = System.currentTimeMillis()
       val pinnedAt = when {
         existing != null -> existing.pinnedAt
@@ -130,6 +165,7 @@ data class PinnedWidget(
         texts = texts,
         nextLabel = nextLabel,
         regionsJson = regionsJson,
+        iconMatrix = iconMatrix,
         pinnedAt = pinnedAt,
         updatedAt = now,
       )

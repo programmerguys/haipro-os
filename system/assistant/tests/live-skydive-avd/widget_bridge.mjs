@@ -24,6 +24,7 @@ const MARK = Buffer.from('\n;globalThis.__liveFloatRegister(');
 const END = Buffer.from('});\n');
 const MAX_SPLIT_BYTES = 256 * 1024;
 const MAX_HTML_BYTES = 512 * 1024;
+const MAX_ICON_BYTES = 256;
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const DEEPSEEK_MODEL = 'deepseek-flash';
 const HTML_ENGINE_RE = /画板|绘画|画画|涂鸦|手绘|草稿纸|白板|写字板|练字|签名|签字|你画我猜|小?游戏|贪吃蛇|俄罗斯方块|扫雷|井字棋|五子棋|2048|打砖块|弹球|飞鸟|跳一跳|记忆翻牌|连连看|迷宫|华容道|数独|物理|粒子|烟花|星空|波形|声波|引力|弹簧|单摆|抛体|折射|干涉|模拟|流体|万花筒|分形|几何动画|旋转立方|钢琴|电子琴|木琴|鼓机|架子鼓|节拍器|调音器|和弦|音频|合成器|音乐|弹奏|计时器?|秒表|倒计时|番茄钟|沙漏|定时器|木鱼|拖拽|拖动排序|连线|自由布局|自由交互|调色盘|取色器|色轮|罗盘|指南针|水平仪|转盘|大转盘|抽签|骰子|硬币|网页|canvas|draw|sketch|paint|whiteboard|doodle|sign(?:ature)?|game|tetris|snake|pong|breakout|flappy|tic.?tac.?toe|gomoku|minesweeper|sudoku|puzzle|particle|physics|pendulum|spring|gravity|fluid|fractal|kaleidoscope|wave|orbital|simulation|animation|piano|keyboard|drum|metronome|tuner|chord|beat\s*maker|sequencer|synth|music|sound|stopwatch|timer|countdown|pomodoro|drag.?and.?drop|color.?picker|wheel|spinner|dice|compass|\b3d\b|\bhtml\b|\bsvg\b/i;
@@ -150,6 +151,50 @@ function stripFences(text) {
     .replace(/^```(?:mdx|jsx|tsx)?\s*\n/, '')
     .replace(/\n```\s*$/, '')
     .trim();
+}
+
+function normalizeIconMatrix(raw) {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+  if (!cleaned || cleaned.length > 512) return null;
+  // Support '/', '|', or newline row separators, ignoring whitespace around delimiters.
+  const parts = cleaned
+    .split(/\s*(?:\/|\||\r?\n)\s*/)
+    .map((row) => row.trim().replace(/\s+/g, ''))
+    .filter(Boolean);
+  if (parts.length !== 8) return null;
+  let litCount = 0;
+  const rows = [];
+  for (const row of parts) {
+    if (row.length !== 8) return null;
+    let out = '';
+    for (let i = 0; i < 8; i += 1) {
+      const ch = row[i];
+      if (ch === '.' || ch === '0' || ch === '_') out += '.';
+      else if (ch === '#' || ch === 'X' || ch === 'x' || ch === '1') { out += '#'; litCount += 1; }
+      else if (ch === '*' || ch === 'o' || ch === 'O' || ch === '!' || ch === '2') { out += '*'; litCount += 1; }
+      else return null;
+    }
+    rows.push(out);
+  }
+  if (litCount === 0) return null;
+  return rows.join('/');
+}
+
+function extractAndStripRnIcon(raw) {
+  const cleaned = stripFences(raw);
+  const m = cleaned.match(/^[ \t]*icon[ \t]*[:：][ \t]*([^\r\n]+)(?:\r?\n|$)/i);
+  if (!m) return { iconMatrix: null, text: cleaned };
+  const iconMatrix = normalizeIconMatrix(m[1]);
+  const text = (cleaned.slice(0, m.index) + cleaned.slice(m.index + m[0].length)).trim();
+  return { iconMatrix, text };
+}
+
+function extractHtmlIcon(raw) {
+  const head = stripHtmlFences(raw).slice(0, 600);
+  const m = head.match(/<!--\s*icon\s*[:：]\s*([^>]*?)-->/i);
+  if (!m) return null;
+  return normalizeIconMatrix(m[1]);
 }
 
 function parseRegions(raw, complete) {
@@ -378,7 +423,7 @@ class RegionCompiler {
 }
 
 async function compileValidatedRegions(rawText, nextTurn, mountedSrc, start, compiler, alreadySent = false) {
-  const cleaned = stripFences(rawText);
+  const { iconMatrix, text: cleaned } = extractAndStripRnIcon(rawText);
   const parsed = parseRegions(cleaned, true);
   if (!Object.keys(parsed).length) throw new Error('No named regions produced.');
   const controls = Object.entries(mountedSrc)
@@ -400,7 +445,7 @@ async function compileValidatedRegions(rawText, nextTurn, mountedSrc, start, com
   if (!Object.keys(finalMod).length && !alreadySent) {
     throw new Error('No updated regions produced.');
   }
-  return { finalSrc, finalMod, start: effectiveStart, cleaned };
+  return { finalSrc, finalMod, start: effectiveStart, cleaned, iconMatrix };
 }
 
 async function streamDeepSeekChat(apiKey, messages, onCompletePrefix, signal, maxTokens = 1800) {
@@ -481,7 +526,7 @@ function buildHtmlSystemGuide() {
 
 function buildHtmlTurnPrompt(nextTurn, clickedLabel, spec) {
   if (nextTurn === 1) {
-    return `请为需求「${spec.label}」直接生成一个完整、离线可运行、通透极简的单文件 HTML5 互动微应用（不要 markdown 代码块，不要外部 CDN，背景透明，默认紧凑 260–380px 高，初始化后调用 window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))）：\n${spec.request}`;
+    return `请为需求「${spec.label}」直接生成一个完整、离线可运行、通透极简的单文件 HTML5 互动微应用。第 1 行先输出 \`<!-- icon: 8行8字符用/分隔 -->\` 专属点阵图标（\`.\` 空白、\`#\` 主墨 #1B1B1B、\`*\` 橙色强调点 #FF5A1F），紧接着输出 HTML 文档（不要 markdown 代码块，不要外部 CDN，背景透明，默认紧凑 260–380px 高，初始化后调用 window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))）：\n${spec.request}`;
   }
   return `用户点击了交互按钮「${clickedLabel}」。请基于当前需求「${spec.label}」返回升级/切换后的完整自包含 HTML5 单文件文档（仍保持背景透明、无外部 CDN、紧凑一屏、调用 window.LiveFloat?.ready(...)）。不要输出 markdown 代码块或解释。`;
 }
@@ -489,13 +534,13 @@ function buildHtmlTurnPrompt(nextTurn, clickedLabel, spec) {
 function buildSystemGuide(actionViews) {
   const guidePath = path.join(HERE, actionViews ? 'float-js/action-views.md' : 'float-js/short-delta.md');
   const guide = fs.readFileSync(guidePath, 'utf8');
-  return `${guide}\n\n注意：不要调用 publish 工具，直接输出按行命名的 MDX 区域（每行 \`区域名: <JSX>\`），不要输出 markdown 代码块、注释或额外解释。`;
+  return `${guide}\n\n注意：不要调用 publish 工具，首轮第 1 行可输出 \`icon: 8行×8字符用/分隔\` 点阵图标，随后直接输出按行命名的 MDX 区域（每行 \`区域名: <JSX>\`），不要输出 markdown 代码块、注释或额外解释。`;
 }
 
 function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, spec) {
   if (nextTurn === 1) {
     if (spec.actionViews) {
-      return `${spec.request}\n输出命名 MDX 区域（每行 \`区域名: <JSX>\`）：无白名单限制，也不强制要求 Scrub 或 Next！如需连续调节参数可放可选的 input 行（含简短数值 Text 和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />）；work 行设计干净通透的主视觉 View（不要套深色/黑色/彩色整块底板，默认紧凑约 180-230dp，善用 rgba(0,0,0,0.06) 12dp 浅灰内嵌块、rgba(0,0,0,0.08) 细分割线、克制单点强调色 #FF5A1F，可自由使用 Pressable、useState、ScrollView、TextInput 以及全部内置组件如 StatTile/RangeMeter/SegmentBar/InfoRow/StatusTag/TaskList/ChoiceSet/StepControl/Accordion/CardDeck/ScoreKeeper/SwitchRow 等）；如有后续 AI 切换操作可放可选的 q 行（<Next label="一个操作" />）。`;
+      return `${spec.request}\n第 1 行先输出一枚贴合主题的专属 8×8 点阵图标：\`icon: ......../..####../...\`（8 行以 \`/\` 分隔，每行 8 字符，\`.\` 空白、\`#\` 主墨 #1B1B1B、\`*\` 品牌橙 #FF5A1F 强调点 1–5 颗）。\n随后输出命名 MDX 区域（每行 \`区域名: <JSX>\`）：无白名单限制，也不强制要求 Scrub 或 Next！如需连续调节参数可放可选的 input 行（含简短数值 Text 和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />）；work 行设计干净通透的主视觉 View（不要套深色/黑色/彩色整块底板，默认紧凑约 180-230dp，善用 rgba(0,0,0,0.06) 12dp 浅灰内嵌块、rgba(0,0,0,0.08) 细分割线、克制单点强调色 #FF5A1F，可自由使用 Pressable、useState、ScrollView、TextInput 以及全部内置组件如 StatTile/RangeMeter/SegmentBar/InfoRow/StatusTag/TaskList/ChoiceSet/StepControl/Accordion/CardDeck/ScoreKeeper/SwitchRow 等）；如有后续 AI 切换操作可放可选的 q 行（<Next label="一个操作" />）。`;
     }
     return spec.request.replace(/\[\[.*?\]\]/, 'ui.ohlc（已绑定）');
   }
@@ -798,6 +843,19 @@ class DeviceLane {
     return { sha: digestHex, tree: event.tree, frame: event.frame };
   }
 
+  pushIcon(slot, iconMatrix) {
+    const norm = normalizeIconMatrix(iconMatrix);
+    if (!norm || !this.alive() || !this.sock) return false;
+    const iconBuf = Buffer.from(norm, 'utf8');
+    if (iconBuf.length < 1 || iconBuf.length > MAX_ICON_BYTES) return false;
+    const hdr = Buffer.alloc(12);
+    hdr.writeInt32BE(-3, 0);
+    hdr.writeInt32BE(slot, 4);
+    hdr.writeInt32BE(iconBuf.length, 8);
+    this.sock.write(Buffer.concat([hdr, iconBuf]));
+    return true;
+  }
+
   async pushHtml(slot, turn, html, timeoutMs = 12000, signal = null) {
     const htmlBuf = Buffer.from(String(html), 'utf8');
     if (htmlBuf.length < 1 || htmlBuf.length > MAX_HTML_BYTES) {
@@ -880,6 +938,7 @@ function normalizeWidgetBody(body, pins = []) {
             ? savedPin.html
             : null)
       : null;
+  const iconMatrix = normalizeIconMatrix(body.iconMatrix) || normalizeIconMatrix(savedPin?.iconMatrix) || null;
   return {
     id,
     label,
@@ -891,6 +950,7 @@ function normalizeWidgetBody(body, pins = []) {
     fg,
     shape,
     start,
+    iconMatrix,
     actionViews: isShortCase ? false : body.actionViews !== false,
     autoOpen: body.autoOpen === true,
     pinned: source === 'panel-pin',
@@ -949,6 +1009,7 @@ class WidgetBridgeServer {
     const isHtml = session.spec.engine === 'html';
     const defaultTexts = isHtml ? [session.spec.label, 'HTML5 互动工具'] : [];
     const incomingTexts = Array.isArray(payload?.texts) && payload.texts.length ? payload.texts : defaultTexts;
+    const iconMatrix = normalizeIconMatrix(payload?.iconMatrix) || session.iconMatrix || session.spec.iconMatrix || null;
     const enriched = {
       ...payload,
       id,
@@ -958,6 +1019,7 @@ class WidgetBridgeServer {
       request: String(payload?.request || session.spec.request || '').slice(0, 2000),
       actionViews: session.spec.actionViews,
       texts: incomingTexts,
+      ...(iconMatrix ? { iconMatrix } : {}),
       ...(isHtml
         ? (session.htmlSource ? { html: session.htmlSource } : {})
         : { regions: { ...session.mountedSrc } }),
@@ -1019,6 +1081,7 @@ class WidgetBridgeServer {
             prefetchReady: !!cur.prefetchReady,
             pill: cur.pill,
             htmlBounds: cur.htmlBounds || null,
+            iconMatrix: cur.iconMatrix || null,
             lastTimings: cur.lastTimings,
             lastError: cur.lastError,
             startedAt: cur.startedAt,
@@ -1082,6 +1145,7 @@ class WidgetBridgeServer {
       mountedSrc: {},
       htmlSource: null,
       htmlBounds: null,
+      iconMatrix: spec.iconMatrix || null,
       prefetchReady: false,
       lastTimings: null,
       lastError: null,
@@ -1111,6 +1175,7 @@ class WidgetBridgeServer {
         actionViews: spec.actionViews,
         engine: spec.engine,
         pinned: spec.pinned,
+        ...(spec.iconMatrix ? { iconMatrix: spec.iconMatrix } : {}),
         x: spec.x,
         y: spec.y,
         bg: spec.bg,
@@ -1208,18 +1273,22 @@ class WidgetBridgeServer {
     const startHtmlPrefetch = async () => {
       const t0 = performance.now();
       if (spec.initialHtml) {
+        const iconFromHtml = extractHtmlIcon(spec.initialHtml);
+        if (iconFromHtml && !session.iconMatrix) session.iconMatrix = iconFromHtml;
         const html = extractAndValidateHtml(spec.initialHtml);
         const totalMs = Math.round(performance.now() - t0);
         messages.push({ role: 'user', content: buildHtmlTurnPrompt(1, null, spec) });
         messages.push({ role: 'assistant', content: html });
         prefetch.html = html;
+        prefetch.iconMatrix = session.iconMatrix || null;
         prefetch.timings = {
           turn: 1, engine: 'html', ttftMs: 0, streamMs: 0, totalMs,
           bytes: Buffer.byteLength(html, 'utf8'), model: 'pinned-cache', attempt: 1, prefetched: true,
+          hasIcon: !!session.iconMatrix,
         };
         session.htmlSource = html;
         session.prefetchReady = true;
-        this.log(`[session ${session.id}] html turn=1 pinned-cache ready in ${totalMs}ms bytes=${prefetch.timings.bytes}`);
+        this.log(`[session ${session.id}] html turn=1 pinned-cache ready in ${totalMs}ms bytes=${prefetch.timings.bytes} icon=${!!session.iconMatrix}`);
         return;
       }
 
@@ -1228,18 +1297,21 @@ class WidgetBridgeServer {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const gen = await streamDeepSeekChat(this.apiKey, messages, null, abort.signal, 4096);
         try {
+          const iconMatrix = extractHtmlIcon(gen.text);
+          if (iconMatrix) session.iconMatrix = iconMatrix;
           const html = extractAndValidateHtml(gen.text);
           const totalMs = Math.round(performance.now() - t0);
           messages.push({ role: 'assistant', content: html });
           prefetch.html = html;
+          prefetch.iconMatrix = session.iconMatrix || null;
           prefetch.timings = {
             turn: 1, engine: 'html', ttftMs: gen.ttftMs, streamMs: gen.streamMs, totalMs,
             bytes: Buffer.byteLength(html, 'utf8'), model: gen.reportedModel || DEEPSEEK_MODEL,
-            attempt: attempt + 1, prefetched: true,
+            attempt: attempt + 1, prefetched: true, hasIcon: !!session.iconMatrix,
           };
           session.htmlSource = html;
           session.prefetchReady = true;
-          this.log(`[session ${session.id}] html eager prefetch ready in ${totalMs}ms ttft=${gen.ttftMs}ms bytes=${prefetch.timings.bytes}`);
+          this.log(`[session ${session.id}] html eager prefetch ready in ${totalMs}ms ttft=${gen.ttftMs}ms bytes=${prefetch.timings.bytes} icon=${session.iconMatrix || 'none'}`);
           return;
         } catch (err) {
           this.log(`[session ${session.id}] html prefetch repair attempt=${attempt + 1} err=${err.message}`);
@@ -1267,6 +1339,7 @@ class WidgetBridgeServer {
     if (abort.signal.aborted) return;
     if (prefetch.error || !prefetch.html) throw prefetch.error || new Error('HTML generation failed');
 
+    if (session.iconMatrix) lane.pushIcon(0, session.iconMatrix);
     const mounted = await lane.pushHtml(0, 1, prefetch.html, 15000, abort.signal);
     session.revision += 1;
     session.htmlBounds = mounted.bounds;
@@ -1292,6 +1365,11 @@ class WidgetBridgeServer {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const gen = await streamDeepSeekChat(this.apiKey, messages, null, abort.signal, 4096);
         try {
+          const nextIcon = extractHtmlIcon(gen.text);
+          if (nextIcon) {
+            session.iconMatrix = nextIcon;
+            lane.pushIcon(0, nextIcon);
+          }
           const html = extractAndValidateHtml(gen.text);
           const nextMount = await lane.pushHtml(0, nextTurn, html, 15000, abort.signal);
           session.revision += 1;
@@ -1432,8 +1510,13 @@ class WidgetBridgeServer {
       const enqueuePartial = (prefix) => {
         compileChain = compileChain.then(async () => {
           if (abort.signal.aborted) return;
+          const { iconMatrix, text } = extractAndStripRnIcon(prefix);
+          if (iconMatrix && !session.iconMatrix) {
+            session.iconMatrix = iconMatrix;
+            this.log(`[session ${session.id}] rn icon captured: ${iconMatrix}`);
+          }
           let parsed;
-          try { parsed = parseRegions(stripFences(prefix), false); } catch { return; }
+          try { parsed = parseRegions(text, false); } catch { return; }
           if (session.startValue === null) {
             const bounds = extractScrubBounds(parsed);
             if (bounds) session.startValue = Math.round((bounds.min + bounds.max) / 2);
@@ -1474,6 +1557,10 @@ class WidgetBridgeServer {
             Object.keys(sentSrc).length > 0,
           );
           session.startValue = compiled.start;
+          if (compiled.iconMatrix && !session.iconMatrix) {
+            session.iconMatrix = compiled.iconMatrix;
+            this.log(`[session ${session.id}] rn icon captured: ${compiled.iconMatrix}`);
+          }
           const allSrc = { ...sentSrc, ...compiled.finalSrc };
           const allMod = { ...sentMod, ...compiled.finalMod };
           const totalMs = Math.round(performance.now() - turnStart);
@@ -1487,6 +1574,7 @@ class WidgetBridgeServer {
             regions: Object.keys(allSrc),
             attempt: attempt + 1,
             prefetched: true,
+            hasIcon: !!session.iconMatrix,
           };
           prefetch.finalData = {
             srcMap: compiled.finalSrc,
@@ -1527,17 +1615,26 @@ class WidgetBridgeServer {
     session.state = 'generating';
     this.log(`[session ${session.id}] slot 0 tapped (prefetchReady=${session.prefetchReady})`);
 
+    let pushedIcon = null;
+    const syncIcon = () => {
+      if (session.iconMatrix && session.iconMatrix !== pushedIcon) {
+        if (lane.pushIcon(0, session.iconMatrix)) pushedIcon = session.iconMatrix;
+      }
+    };
+
     if (prefetch.done && !prefetch.error && prefetch.finalData) {
       // Zero-wait instant mount! Flush the full Turn 1 card in one single patch.
       const fd = prefetch.finalData;
       session.startValue = fd.startValue;
+      syncIcon();
       await pushRegions(1, false, fd.allSrc || fd.srcMap, fd.allMod || fd.modMap, footerKeysOf(fd.allSrc || fd.srcMap));
       messages.push({ role: 'assistant', content: fd.cleaned });
       session.lastTimings = { ...fd.timings, tapToRenderMs: Math.round(performance.now() - tapAt) };
       session.state = 'ready';
-      this.log(`[session ${session.id}] turn=1 INSTANT-MOUNT tapToRenderMs=${session.lastTimings.tapToRenderMs}`);
+      this.log(`[session ${session.id}] turn=1 INSTANT-MOUNT tapToRenderMs=${session.lastTimings.tapToRenderMs} icon=${session.iconMatrix || 'none'}`);
     } else {
       lane.modelStarted(0, 1);
+      syncIcon();
       while (true) {
         if (!prefetch.queue.length && !prefetch.done) await nextQueueItem();
         if (abort.signal.aborted) return;
@@ -1554,10 +1651,12 @@ class WidgetBridgeServer {
         }
         if (item.kind === 'partial' && !prefetch.done) {
           session.startValue = item.startValue;
+          syncIcon();
           await pushRegions(1, true, item.srcMap, item.modMap);
           prefetch.sentAny = true;
         } else if (item.kind === 'final') {
           session.startValue = item.startValue;
+          syncIcon();
           const useAll = !prefetch.sentAny && item.allSrc && item.allMod;
           await pushRegions(
             1,
@@ -1593,7 +1692,8 @@ class WidgetBridgeServer {
           if (abort.signal.aborted) return;
           let parsed;
           try {
-            parsed = parseRegions(stripFences(prefix), false);
+            const { text } = extractAndStripRnIcon(prefix);
+            parsed = parseRegions(text, false);
           } catch {
             return;
           }
@@ -1718,6 +1818,7 @@ class WidgetBridgeServer {
       ];
       const t0 = performance.now();
       const gen = await streamDeepSeekChat(this.apiKey, messages, null, null, 4096);
+      const iconMatrix = extractHtmlIcon(gen.text);
       const html = extractAndValidateHtml(gen.text);
       const totalMs = Math.round(performance.now() - t0);
       return {
@@ -1728,6 +1829,7 @@ class WidgetBridgeServer {
         streamMs: gen.streamMs,
         totalMs,
         bytes: Buffer.byteLength(html, 'utf8'),
+        iconMatrix,
       };
     }
     await this.compiler.ensureStarted();
@@ -1747,6 +1849,7 @@ class WidgetBridgeServer {
       streamMs: gen.streamMs,
       totalMs,
       start: compiled.start,
+      iconMatrix: compiled.iconMatrix || null,
       regions: Object.keys(compiled.finalMod),
       bytes: Object.fromEntries(Object.entries(compiled.finalMod).map(([k, b]) => [k, b.length])),
     };
@@ -1828,7 +1931,16 @@ async function main() {
   });
 }
 
-export { detectEngine, extractAndValidateHtml, normalizeWidgetBody, parseRegions, compileValidatedRegions };
+export {
+  detectEngine,
+  extractAndValidateHtml,
+  normalizeWidgetBody,
+  parseRegions,
+  compileValidatedRegions,
+  normalizeIconMatrix,
+  extractAndStripRnIcon,
+  extractHtmlIcon,
+};
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((err) => {

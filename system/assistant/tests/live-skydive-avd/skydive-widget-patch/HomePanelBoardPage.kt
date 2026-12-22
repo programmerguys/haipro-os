@@ -239,6 +239,7 @@ fun HomePanelBoardPage(
             backdrop = backdrop,
             rim = rim,
             glyph = inferGlyph(widget.title),
+            iconMatrix = widget.iconMatrix,
             label = widget.title,
             value = widget.p?.let { formatNumber(it) },
             unit = inferUnit(widget),
@@ -323,6 +324,7 @@ private fun PanelRailPill(
   backdrop: Backdrop?,
   rim: Brush,
   glyph: String,
+  iconMatrix: String? = null,
   label: String,
   value: String?,
   unit: String?,
@@ -345,7 +347,7 @@ private fun PanelRailPill(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
     ) {
-      // 40dp DotMatrix artwork container (Panel Delivery global rule: 40px frame, 3px dots, 4px pitch)
+      // 40dp DotMatrix artwork container (Panel Delivery global rule: 40px frame, crisp circular dots)
       Box(
         modifier = Modifier
           .size(40.dp)
@@ -353,10 +355,12 @@ private fun PanelRailPill(
           .background(if (active) PanelTokens.brand.copy(alpha = 0.14f) else colors.fillSubtle),
         contentAlignment = Alignment.Center,
       ) {
-        PixelGlyph(
-          glyph = glyph,
+        WidgetDotGlyph(
+          iconMatrix = iconMatrix,
+          fallbackGlyph = glyph,
           size = 28.dp,
-          color = if (active) PanelTokens.brand else colors.icon,
+          fallbackColor = if (active) PanelTokens.brand else colors.icon,
+          inkColor = if (active) PanelTokens.brand else if (colors.isDark) colors.icon else PanelTokens.solidInk,
         )
       }
       BasicText(
@@ -498,7 +502,7 @@ private fun PinnedWidgetCard(
         .padding(horizontal = 14.dp, vertical = 14.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      // Zile Card Header: 16dp functional icon + 14sp title left, timestamp right in tertiary ink
+      // Taku Card Header: 40dp DotMatrix badge (custom 8×8 DeepSeek icon or PixelGlyph fallback) + title left, timestamp right
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -506,17 +510,27 @@ private fun PinnedWidgetCard(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
           modifier = Modifier.weight(1f),
         ) {
-          TakuIcon(
-            icon = if (hasSlider) TakuIcons.Sliders else TakuIcons.Sparkle,
-            size = TakuSize.iconSm,
-            tint = colors.textSecondary,
-          )
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .background(if (opening) PanelTokens.brand.copy(alpha = 0.14f) else colors.fillSubtle),
+            contentAlignment = Alignment.Center,
+          ) {
+            WidgetDotGlyph(
+              iconMatrix = widget.iconMatrix,
+              fallbackGlyph = inferGlyph(widget.title),
+              size = 28.dp,
+              fallbackColor = if (opening) PanelTokens.brand else colors.icon,
+              inkColor = if (opening) PanelTokens.brand else if (colors.isDark) colors.icon else PanelTokens.solidInk,
+            )
+          }
           BasicText(
             text = widget.title,
-            style = TakuTheme.type.bodyMdMedium.copy(color = colors.textSecondary, fontSize = 14.sp),
+            style = TakuTheme.type.bodyLgMedium.copy(color = colors.textPrimary, fontSize = 15.sp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -951,6 +965,48 @@ private fun extractMetricPairs(lines: List<String>): List<Pair<String, String>>?
   }
   if (interleaved.size >= 2) return interleaved
   return null
+}
+
+/**
+ * Renders an AI-generated 8×8 Taku DotMatrix icon (`#` primary ink `#1B1B1B`, `*` brand orange `#FF5A1F`)
+ * aligned with PixelGlyph's crisp circular spacing; gracefully falls back to PixelGlyph when absent.
+ */
+@Composable
+private fun WidgetDotGlyph(
+  iconMatrix: String?,
+  fallbackGlyph: String,
+  size: Dp,
+  fallbackColor: Color,
+  inkColor: Color = PanelTokens.solidInk,
+  accentColor: Color = PanelTokens.brand,
+) {
+  val rows = remember(iconMatrix) {
+    PinnedWidget.normalizeIconMatrix(iconMatrix)?.split('/')
+  }
+  if (rows != null) {
+    Canvas(modifier = Modifier.size(size)) {
+      val pitch = this.size.width / 8f
+      val radius = pitch * 0.36f
+      for (y in 0 until 8) {
+        val row = rows[y]
+        for (x in 0 until 8) {
+          val ch = row[x]
+          if (ch == '.') continue
+          drawCircle(
+            color = if (ch == '*') accentColor else inkColor,
+            radius = radius,
+            center = Offset((x + 0.5f) * pitch, (y + 0.5f) * pitch),
+          )
+        }
+      }
+    }
+  } else {
+    PixelGlyph(
+      glyph = fallbackGlyph,
+      size = size,
+      color = fallbackColor,
+    )
+  }
 }
 
 private fun cleanCopy(text: String): String =

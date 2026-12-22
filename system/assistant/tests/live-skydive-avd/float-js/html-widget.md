@@ -1,7 +1,8 @@
 Write a refined, minimal, self-contained HTML5 interactive widget for Android LiveFloat WebView following the Taku Feed & Panel Design System.
 
 Output requirements:
-- Output ONLY one complete self-contained HTML document starting with `<!DOCTYPE html>` and ending with `</html>`.
+- Optional first line (strongly recommended on turn 1, ~25 tokens): emit a single-line HTML comment `<!-- icon: row1/row2/row3/row4/row5/row6/row7/row8 -->` containing a custom 8×8 dot-matrix icon for this widget (EXACTLY 8 rows separated by `/`, EXACTLY 8 chars per row: `.` empty, `#` primary ink `#1B1B1B`, `*` brand orange `#FF5A1F` — include 1–4 `*` accent dots so the icon pops!). Example (timer): `<!-- icon: ...**.../..####../.#..#.#./#...*..#/#...*..#/.#....#./..####../........ -->`. Keep the silhouette crisp, centered, and unique to the widget.
+- Output ONLY one complete self-contained HTML document starting with `<!DOCTYPE html>` and ending with `</html>` (preceded only by the optional icon comment).
 - Inline ALL CSS inside `<style>` and ALL JavaScript inside `<script>`.
 - STRICTLY NO external CDN, NO `<script src="http...">`, NO `<link href="http...">`, NO remote fonts, NO remote images, and NO `fetch()`/`XMLHttpRequest` network calls. The WebView runs completely offline for instant (<100ms) startup.
 - Do NOT wrap output in markdown code fences or add explanatory prose before/after the HTML.

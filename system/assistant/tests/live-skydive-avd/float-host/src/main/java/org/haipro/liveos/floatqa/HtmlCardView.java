@@ -53,6 +53,7 @@ final class HtmlCardView extends FrameLayout {
     private final Listener listener;
     private final String title;
     private final FrameLayout header;
+    private final DotMarkView dots;
     private final SpinnerView spinner;
     private final ProgressRail rail;
     private final PinCircleButton pinButton;
@@ -65,7 +66,7 @@ final class HtmlCardView extends FrameLayout {
     private boolean hasLoaded;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
-    HtmlCardView(Context context, String title, boolean initialPinned, Listener listener) {
+    HtmlCardView(Context context, String title, boolean initialPinned, String initialIconMatrix, Listener listener) {
         super(context);
         this.density = getResources().getDisplayMetrics().density;
         this.title = title;
@@ -92,10 +93,11 @@ final class HtmlCardView extends FrameLayout {
         row.setPadding(dp(18), 0, dp(10), 0);
         header.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        DotMarkView dots = new DotMarkView(context, density);
+        dots = new DotMarkView(context, density);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(14), dp(14));
         dotLp.setMarginEnd(dp(8));
         row.addView(dots, dotLp);
+        setIconMatrix(initialIconMatrix);
 
         TextView heading = new TextView(context);
         heading.setText(title);
@@ -248,6 +250,19 @@ final class HtmlCardView extends FrameLayout {
         pinButton.setPinned(value);
     }
 
+    void setIconMatrix(String rawMatrix) {
+        if (destroyed) return;
+        String matrix = FloatService.normalizeIconMatrix(rawMatrix);
+        dots.setMatrix(matrix);
+        int sizePx = dp(matrix != null ? 24 : 14);
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) dots.getLayoutParams();
+        if (lp != null && (lp.width != sizePx || lp.height != sizePx)) {
+            lp.width = sizePx;
+            lp.height = sizePx;
+            dots.setLayoutParams(lp);
+        }
+    }
+
     void loadHtml(String rawHtml, int turn, String sha256) {
         if (destroyed || rawHtml == null) return;
         hasLoaded = true;
@@ -377,13 +392,37 @@ final class HtmlCardView extends FrameLayout {
     private static final class DotMarkView extends View {
         private final float d;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private String[] rows;
 
         DotMarkView(Context context, float density) {
             super(context);
             this.d = density;
         }
 
+        void setMatrix(String normalized) {
+            String[] next = normalized == null ? null : normalized.split("/");
+            if (next != null && next.length != 8) next = null;
+            this.rows = next;
+            invalidate();
+        }
+
         @Override protected void onDraw(Canvas canvas) {
+            if (rows != null) {
+                float size = Math.min(getWidth(), getHeight());
+                if (size <= 0f) size = 24f * d;
+                float pitch = size / 8f;
+                float r = pitch * 0.36f;
+                for (int y = 0; y < 8; y++) {
+                    String row = rows[y];
+                    for (int x = 0; x < 8; x++) {
+                        char ch = row.charAt(x);
+                        if (ch == '.') continue;
+                        paint.setColor(ch == '*' ? BRAND : INK);
+                        canvas.drawCircle((x + 0.5f) * pitch, (y + 0.5f) * pitch, r, paint);
+                    }
+                }
+                return;
+            }
             float r = 2.25f * d;
             float cx1 = 3.25f * d, cx2 = 10.75f * d;
             float cy1 = 3.25f * d, cy2 = 10.75f * d;

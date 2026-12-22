@@ -113,6 +113,7 @@ internal object SkydiveWidgetBridge {
                 put("autoOpen", true)
                 put("source", "panel-pin")
                 if (widget.p != null && widget.p.isFinite()) put("start", widget.p)
+                if (!widget.iconMatrix.isNullOrBlank()) put("iconMatrix", widget.iconMatrix)
                 if (widget.regionsJson.isNotBlank()) {
                     runCatching { JSONObject(widget.regionsJson) }.getOrNull()?.let {
                         put("initialRegions", it)

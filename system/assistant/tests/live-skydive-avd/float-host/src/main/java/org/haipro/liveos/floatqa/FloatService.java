@@ -270,6 +270,8 @@ public final class FloatService extends Service {
                 meta.put("actionViews", item.optBoolean("actionViews", true));
                 meta.put("engine", "html".equals(item.optString("engine", "rn")) ? "html" : "rn");
                 meta.put("pinned", item.optBoolean("pinned", false));
+                String iconMatrix = normalizeIconMatrix(item.optString("iconMatrix", ""));
+                if (iconMatrix != null) meta.put("iconMatrix", iconMatrix);
                 widgetMeta.add(meta);
             }
             clear("error");
@@ -507,8 +509,10 @@ public final class FloatService extends Service {
         }
         boolean initialPinned = index >= 0 && index < widgetMeta.size() &&
                 widgetMeta.get(index).optBoolean("pinned", false);
+        String initialIcon = index >= 0 && index < widgetMeta.size()
+                ? normalizeIconMatrix(widgetMeta.get(index).optString("iconMatrix", "")) : null;
         htmlSlot = index;
-        htmlCard = new HtmlCardView(display, label, initialPinned, new HtmlCardView.Listener() {
+        htmlCard = new HtmlCardView(display, label, initialPinned, initialIcon, new HtmlCardView.Listener() {
             @Override public void onReady(double contentHeightDp) {
                 resizeHtml(htmlRev, contentHeightDp);
             }
@@ -629,6 +633,49 @@ public final class FloatService extends Service {
         });
     }
 
+    static String normalizeIconMatrix(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 256) return null;
+        String[] rows = trimmed.split("/");
+        if (rows.length != 8) return null;
+        int lit = 0;
+        StringBuilder sb = new StringBuilder(71);
+        for (int r = 0; r < 8; r++) {
+            String row = rows[r];
+            if (row.length() != 8) return null;
+            if (r > 0) sb.append('/');
+            for (int c = 0; c < 8; c++) {
+                char ch = row.charAt(c);
+                if (ch == '.') sb.append('.');
+                else if (ch == '#' || ch == '*') { sb.append(ch); lit++; }
+                else return null;
+            }
+        }
+        return lit > 0 ? sb.toString() : null;
+    }
+
+    void fastIcon(FastLane lane, int slot, String rawMatrix) {
+        String matrix = normalizeIconMatrix(rawMatrix);
+        if (matrix == null) return;
+        main.post(() -> {
+            if (stopped || lane != fast) return;
+            if (slot >= 0 && slot < widgetMeta.size()) {
+                try { widgetMeta.get(slot).put("iconMatrix", matrix); }
+                catch (JSONException ignored) {}
+            }
+            if (htmlCard != null && htmlSlot == slot) {
+                htmlCard.setIconMatrix(matrix);
+            }
+            if (host != null) {
+                var context = host.getCurrentReactContext();
+                if (context != null && context.hasActiveReactInstance()) {
+                    context.emitDeviceEvent("LiveFloatIcon", slot + ":" + matrix);
+                }
+            }
+        });
+    }
+
     private void dismiss() {
         // Clear/close always destroys the card and its entry pill(s); never collapse to a capsule.
         shutdown("CLOSE");
@@ -663,6 +710,10 @@ public final class FloatService extends Service {
                 }
                 if (!payload.has("actionViews")) {
                     payload.put("actionViews", meta.optBoolean("actionViews", true));
+                }
+                if (normalizeIconMatrix(payload.optString("iconMatrix", "")) == null) {
+                    String metaIcon = normalizeIconMatrix(meta.optString("iconMatrix", ""));
+                    if (metaIcon != null) payload.put("iconMatrix", metaIcon);
                 }
             }
             if (payload.optString("id").isEmpty()) {

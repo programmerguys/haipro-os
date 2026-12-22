@@ -357,7 +357,32 @@ function Body({shown=true,children}){
     <ScrollOrigin.Provider value={offset}>{children}</ScrollOrigin.Provider>
   </ScrollView>;
 }
-function DotMark(){
+function parseIconRows(raw){
+  if(typeof raw!=='string')return null;
+  const rows=raw.trim().split('/');
+  if(rows.length!==8)return null;
+  let lit=0;
+  for(const row of rows){
+    if(row.length!==8)return null;
+    for(let i=0;i<8;i++){
+      const c=row[i];
+      if(c==='#'||c==='*')lit++;
+      else if(c!=='.')return null;
+    }
+  }
+  return lit>0?rows:null;
+}
+function DotMark({iconMatrix}){
+  const rows=React.useMemo(()=>parseIconRows(iconMatrix),[iconMatrix]);
+  if(rows){
+    return <View style={{width:24,height:24,marginRight:8,flexDirection:'column',justifyContent:'space-between'}}>
+      {rows.map((row,y)=><View key={y} style={{width:24,height:3,flexDirection:'row',alignItems:'center'}}>
+        {Array.from(row,(ch,x)=><View key={x} style={{width:3,height:3,alignItems:'center',justifyContent:'center'}}>
+          {ch==='.'?null:<View style={{width:2.15,height:2.15,borderRadius:1.1,backgroundColor:ch==='*'?TAKU.brand:TAKU.ink}}/>}
+        </View>)}
+      </View>)}
+    </View>;
+  }
   return <View style={{width:14,height:14,flexDirection:'row',flexWrap:'wrap',gap:3,alignItems:'center',justifyContent:'center',marginRight:8}}>
     <View style={{width:4.5,height:4.5,borderRadius:2.25,backgroundColor:TAKU.ink}}/>
     <View style={{width:4.5,height:4.5,borderRadius:2.25,backgroundColor:TAKU.brand}}/>
@@ -372,10 +397,10 @@ function PinGlyph({color}){
     <View style={{width:1.8,height:5,borderBottomLeftRadius:1,borderBottomRightRadius:1,backgroundColor:color,marginTop:-0.5}}/>
   </View>;
 }
-function Header({title,pending=false,pinned=false,onPin,children}){
+function Header({title,iconMatrix,pending=false,pinned=false,onPin,children}){
   return <View style={{height:56,paddingLeft:18,paddingRight:10,flexDirection:'row',alignItems:'center',flexShrink:0,
     borderBottomWidth:1,borderBottomColor:TAKU.fillInset}}>
-    <DotMark/>
+    <DotMark iconMatrix={iconMatrix}/>
     <Text numberOfLines={1} style={{flexShrink:1,fontFamily:fontFor(title,'medium'),fontSize:15,fontWeight:'500',includeFontPadding:false,color:TAKU.ink}}>{title}</Text>
     <View style={{flex:1}}/>
     {pending?<ActivityIndicator size={16} color={TAKU.textTertiary} accessibilityLabel="正在生成" style={{marginRight:4}}/>:null}
@@ -678,6 +703,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
     const state=React.useSyncExternalStore(subscribe,snapshot);
     const [motion,setMotion]=React.useState(false);
     const [pinnedSlots,setPinnedSlots]=React.useState({});
+    const [iconSlots,setIconSlots]=React.useState({});
     const livePinData=React.useRef({});
     const generation=React.useRef(0);
     const reportPinData=React.useCallback(i=>info=>{
@@ -714,6 +740,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
         title:labels[slot]||meta.label||'工具卡',
         request:meta.request||'',
         sessionId:meta.sessionId||'',
+        ...(iconSlots[slot]||meta.iconMatrix?{iconMatrix:iconSlots[slot]||meta.iconMatrix}:{}),
         p:typeof live.p==='number'&&Number.isFinite(live.p)?live.p:undefined,
         scrub:live.scrub||null,
         turn:live.turn||1,
@@ -723,7 +750,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
       };
       const ok=store.pin?store.pin(JSON.stringify(payload)):false;
       if(ok)setPinnedSlots(prev=>({...prev,[slot]:true}));
-    },[slot,pinnedSlots]);
+    },[slot,pinnedSlots,iconSlots]);
     React.useLayoutEffect(()=>{
       let alive=true;
       const update=value=>{if(alive)setMotion(!value)};
@@ -747,12 +774,31 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
         current={...current};
         for(const fn of listeners)fn();
       });
+      const iconSub=DeviceEventEmitter?.addListener('LiveFloatIcon',value=>{
+        if(typeof value!=='string')return;
+        const sep=value.indexOf(':');
+        if(sep<=0)return;
+        const i=Number(value.slice(0,sep));
+        const mat=value.slice(sep+1);
+        if(Number.isInteger(i)&&i>=0&&i<labels.length&&parseIconRows(mat)){
+          setIconSlots(prev=>prev[i]===mat?prev:{...prev,[i]:mat});
+        }
+      });
       const timer=setInterval(()=>{
         const next=store.selected();
         if(next!==slot)switchTo(next);
       },events?200:32);
-      return ()=>{events?.remove();if(first)first.remove();clearInterval(timer)};
+      return ()=>{events?.remove();if(first)first.remove();iconSub?.remove();clearInterval(timer)};
 
+    },[slot]);
+    React.useLayoutEffect(()=>{
+      if(slot<0)return;
+      try{
+        const meta=JSON.parse(store.meta?.()||'{}');
+        if(meta.iconMatrix&&parseIconRows(meta.iconMatrix)){
+          setIconSlots(prev=>prev[slot]===meta.iconMatrix?prev:{...prev,[slot]:meta.iconMatrix});
+        }
+      }catch{}
     },[slot]);
     const measure=React.useCallback(()=>{
       const token=++generation.current;
@@ -785,7 +831,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
     return <View ref={node=>{root=node}} collapsable={false} onLayout={measure}
       style={[shell,frameStyle(labels.length===1)]}>
       {slot>=0?<Slot.Provider value={slot}>
-        <Header title={labels[slot]} pinned={!!pinnedSlots[slot]} onPin={store.pin?togglePin:undefined}
+        <Header title={labels[slot]} iconMatrix={iconSlots[slot]} pinned={!!pinnedSlots[slot]} onPin={store.pin?togglePin:undefined}
           pending={!interactiveTurns&&status.samples>0&&!status.complete&&!status.failed}>
           {interactiveTurns?<TurnRail key={slot} loading={loadState(slot,state)} failed={status.failed} motion={motion}/>:null}
         </Header>

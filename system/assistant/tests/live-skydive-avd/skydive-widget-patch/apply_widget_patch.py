@@ -47,6 +47,10 @@ def main() -> int:
         print(f'[ok] copied {name}')
     shutil.copy2(HERE / 'SkydiveWidgetTest.kt', test_dir / 'SkydiveWidgetTest.kt')
     print('[ok] copied SkydiveWidgetTest.kt')
+    panels_test_dir = agent_app / 'modules/taku-home/android/src/test/java/org/agentos/agent/home/panels'
+    panels_test_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(HERE / 'PinnedWidgetsStoreTest.kt', panels_test_dir / 'PinnedWidgetsStoreTest.kt')
+    print('[ok] copied PinnedWidgetsStoreTest.kt')
 
     # 0. Restore Home Panels module + durable PinnedWidgets store/provider
     taku_home = agent_app / 'modules/taku-home/android/src/main/java/org/agentos/agent/home'
@@ -471,36 +475,39 @@ def main() -> int:
         '    <domain includeSubdomains="false">192.168.1.4</domain>',
     )
 
-    # 8. Bump versionCode -> 38 and versionName -> 0.5.23-widget3
+    # 8. Bump versionCode -> 39 and versionName -> 0.5.23-widget4
     app_json = agent_app / 'app.json'
     replace_any(
         app_json,
         [
+            '    "version": "0.5.23-widget3",\n',
             '    "version": "0.5.23-widget2",\n',
             '    "version": "0.5.23-widget1",\n',
             '    "version": "0.5.23",\n',
         ],
-        '    "version": "0.5.23-widget3",\n',
+        '    "version": "0.5.23-widget4",\n',
     )
     replace_any(
         app_json,
         [
+            '      "versionCode": 38,\n',
             '      "versionCode": 37,\n',
             '      "versionCode": 36,\n',
             '      "versionCode": 35,\n',
         ],
-        '      "versionCode": 38,\n',
+        '      "versionCode": 39,\n',
     )
     app_gradle = agent_app / 'android/app/build.gradle'
     if app_gradle.is_file():
         replace_any(
             app_gradle,
             [
+                '        versionCode 38\n        versionName "0.5.23-widget3"',
                 '        versionCode 37\n        versionName "0.5.23-widget2"',
                 '        versionCode 36\n        versionName "0.5.23-widget1"',
                 '        versionCode 35\n        versionName "0.5.23"',
             ],
-            '        versionCode 38\n        versionName "0.5.23-widget3"',
+            '        versionCode 39\n        versionName "0.5.23-widget4"',
         )
 
     print('[done] All Skydive widget patches applied.')
