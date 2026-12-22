@@ -22,7 +22,7 @@ manifest = subprocess.check_output(["aapt2", "dump", "xmltree", apk, "--file", "
 assert package + ".settings" in manifest and package + ".MainActivity" in manifest
 assert "application-debuggable" in dump and "native-code: 'arm64-v8a'" in dump
 permissions = set(re.findall(r"uses-permission[^:]*: name='([^']+)'", dump))
-assert permissions == {"android.permission.FOREGROUND_SERVICE", "android.permission.SYSTEM_ALERT_WINDOW", package + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}, permissions
+assert permissions == {"android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.SYSTEM_ALERT_WINDOW", package + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}, permissions
 with zipfile.ZipFile(apk) as z:
     names = z.namelist()
     assert len(names) == len(set(names))

@@ -53,7 +53,7 @@ import org.json.JSONObject;
 
 /** One foreground QA session, without a background Activity or a full-screen touch shield. */
 public final class FloatService extends Service {
-    private static final long SESSION_MS = 120_000, LOAD_MS = 15_000;
+    private static final long SESSION_MS = 30 * 60_000L, LOAD_MS = 15_000;
     private static final int TYPE = LayoutParams.TYPE_APPLICATION_OVERLAY;
     private static final int FLAGS = LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL |
             LayoutParams.FLAG_HARDWARE_ACCELERATED | LayoutParams.FLAG_LAYOUT_IN_SCREEN;
@@ -116,7 +116,7 @@ public final class FloatService extends Service {
         notifications.createNotificationChannel(new NotificationChannel("float", "短时悬浮实验",
                 NotificationManager.IMPORTANCE_LOW));
         startForeground(1, new Notification.Builder(this, "float")
-            .setContentTitle("LiveOS · 悬浮交互").setContentText("本次实验最长 2 分钟")
+            .setContentTitle("LiveOS · 悬浮工具").setContentText("点击胶囊展开可交互卡片")
             .setSmallIcon(android.R.drawable.ic_dialog_info).setOngoing(true).build());
         clear("fast-socket", "generation-mode", "selections.json", "layer.json", "buttons.json", "selection.json", "first-open.json",
               "trigger", "button.json", "open.json", "split.js", "split-ready", "active-split.js",
@@ -208,7 +208,7 @@ public final class FloatService extends Service {
         String label = switch (value) {
             case "listening" -> "Skydive · 在听";
             case "thinking" -> "正在理解";
-            case "writing" -> "GPT OSS · 编写中";
+            case "writing" -> "DeepSeek · 编写中";
             case "loading" -> "正在显示";
             default -> "";
         };
@@ -445,6 +445,7 @@ public final class FloatService extends Service {
 
     private void select(int index, float x, float y) {
         String clicked = clock();
+        expires = SystemClock.elapsedRealtime() + SESSION_MS;
         selection = index;
         for (int i = 0; i < buttons.size(); i++) {
             TriggerButton button = buttons.get(i);
@@ -555,6 +556,7 @@ public final class FloatService extends Service {
                 fast.send("error", clock()+",\"reason\":\"UNOPENED_SLOT\"");
                 return;
             }
+            expires = SystemClock.elapsedRealtime() + SESSION_MS;
             if (splitLoad != null) {
                 if (!splitLoad.isCompleted()) {
                     main.postDelayed(() -> fastSplit(lane, slot, sha), 2);

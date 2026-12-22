@@ -1,0 +1,1222 @@
+#!/usr/bin/env node
+/**
+ * Mac mini LiveOS Skydive -> DeepSeek V4.1 Flash -> incremental MDX -> Pixel 9 FloatService bridge.
+ *
+ * Launch safely with DeepSeek credentials inherited in-process (never logged or written to disk):
+ *   node --env-file="/Users/haipro/Library/Application Support/DSH-UniAPI/home/deepseek-official.env" \
+ *     widget_bridge.mjs --host 0.0.0.0 --port 18095 --serial 192.168.1.10:5555
+ */
+import http from 'node:http';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+const HOST_PKG = 'org.haipro.liveos.floatqa';
+const MARK = Buffer.from('\n;globalThis.__liveFloatRegister(');
+const END = Buffer.from('});\n');
+const MAX_SPLIT_BYTES = 256 * 1024;
+const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
+const DEEPSEEK_MODEL = 'deepseek-flash';
+const DEFAULT_QA_ROOT = path.join(
+  process.env.HOME || '',
+  'haipro-os/out/live-onboard-qa/cerebras-live/warm/skydive-loop/float-qa',
+);
+const LINE_RE = /^[ \t]*([^\W\d_][\w-]{0,30})[ \t]*[:：][ \t]*/gm;
+const DEFAULT_OHLC = [
+  [99, 102, 98, 101],
+  [101, 104, 100, 103],
+  [103, 105, 101, 102],
+  [102, 104, 99, 100],
+  [100, 103, 99, 102],
+  [102, 103, 97, 98],
+  [98, 101, 97, 100],
+];
+
+function parseArgs(argv) {
+  const opts = {
+    host: '0.0.0.0',
+    port: 18095,
+    serial: process.env.ANDROID_SERIAL || '192.168.1.10:5555',
+    qaRoot: DEFAULT_QA_ROOT,
+    prefix: null,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--host') opts.host = argv[++i];
+    else if (a === '--port') opts.port = Number(argv[++i]);
+    else if (a === '--serial') opts.serial = argv[++i];
+    else if (a === '--qa-root') opts.qaRoot = argv[++i];
+    else if (a === '--prefix') opts.prefix = argv[++i];
+    else throw new Error(`Unknown flag: ${a}`);
+  }
+  if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) {
+    throw new Error(`Invalid port: ${opts.port}`);
+  }
+  if (!/^[A-Za-z0-9._:-]+$/.test(opts.serial)) {
+    throw new Error(`Invalid ADB serial: ${opts.serial}`);
+  }
+  return opts;
+}
+
+function getApiKey() {
+  const key = (process.env.DEEPSEEK_API_KEY || '').trim();
+  if (!key || /\s/.test(key)) {
+    throw new Error('DEEPSEEK_API_KEY is missing or invalid. Start with --env-file=.../deepseek-official.env.');
+  }
+  return key;
+}
+
+function resolvePrefix(qaRoot, explicit) {
+  if (explicit) {
+    if (!fs.existsSync(explicit)) throw new Error(`Prefix not found: ${explicit}`);
+    return explicit;
+  }
+  for (const rel of [
+    'action-scenes/prefix.js',
+    'multi-fit/prefix.js',
+    'short-fit/prefix.js',
+    'short-delta/prefix.js',
+    'prefix.js',
+  ]) {
+    const candidate = path.join(qaRoot, rel);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error(`No prefix.js found under ${qaRoot}`);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest();
+}
+
+function stripFences(text) {
+  return String(text || '')
+    .trim()
+    .replace(/^```(?:mdx|jsx|tsx)?\s*\n/, '')
+    .replace(/\n```\s*$/, '')
+    .trim();
+}
+
+function parseRegions(raw, complete) {
+  let text = String(raw || '').replace(
+    /^([^\n]+?:[ \t]*<View\b[^\n]*?<\/Text>)[ \t]*\r?\n[ \t]*[^\W\d_][\w-]{0,30}[ \t]*[:：][ \t]*(<Scrub\b[^\n]*?\/>)[ \t]*(?:\r?\n[ \t]*)?<\/View>[ \t]*$/gm,
+    '$1$2</View>',
+  );
+  LINE_RE.lastIndex = 0;
+  const matches = [];
+  let m;
+  while ((m = LINE_RE.exec(text)) !== null) {
+    matches.push({ start: m.index, end: m.index + m[0].length, key: m[1] });
+  }
+  if (!matches.length || text.slice(0, matches[0].start).trim()) {
+    if (complete) throw new Error('Each line needs a name: followed by JSX.');
+    return {};
+  }
+  const result = {};
+  for (let i = 0; i < matches.length; i += 1) {
+    const cur = matches[i];
+    const last = i === matches.length - 1;
+    if (last && !complete && !text.endsWith('\n')) break;
+    const nextStart = last ? text.length : matches[i + 1].start;
+    const part = text.slice(cur.end, nextStart).trim();
+    if (!part.startsWith('<') || !part.endsWith('>')) {
+      if (complete) throw new Error(`Incomplete JSX in ${cur.key}`);
+      break;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(result, cur.key) ||
+      cur.key === 'constructor' ||
+      cur.key === 'prototype' ||
+      Object.keys(result).length >= 10
+    ) {
+      throw new Error('Use each distinct region name only once.');
+    }
+    result[cur.key] = part;
+  }
+  return result;
+}
+
+function bindRegion(source, ohlc = DEFAULT_OHLC) {
+  let out = source.replace(
+    /(<Text(?:\s[^<>]*)?>)([^<>{}\n]*ui\.p[^<>{}\n]*)<\/Text>/g,
+    (_, open, body) => `${open}${body.replace(/(?<![A-Za-z0-9_$.])ui\.p(?![A-Za-z0-9_$.])/g, '{ui.p}')}</Text>`,
+  );
+  out = out.replace(/(?<=<\/Text>)[ \t]*\r?\n[ \t]*(?=<Next\b)/g, '');
+  out = out.replace(
+    /<Next\s*>([^<>{}&\n]+)<\/Next>/g,
+    (_, label) => `<Next label={${JSON.stringify(label.trim())}} />`,
+  );
+  out = out.replace(/(<Next\s+)question(\s*=\s*["'])/g, '$1label$2');
+  return out.replace(
+    /(\bdata\s*=\s*\{)\s*ui\.ohlc\s*\}/g,
+    (_, lead) => `${lead}${JSON.stringify(ohlc)}}`,
+  );
+}
+
+function extractScrubBounds(regions) {
+  for (const src of Object.values(regions)) {
+    const scrub = src.match(/<Scrub\b[^>]*>/);
+    if (!scrub) continue;
+    const tag = scrub[0];
+    const minMatch = tag.match(/\bmin\s*=\s*\{\s*(-?\d+(?:\.\d+)?)\s*\}/);
+    const maxMatch = tag.match(/\bmax\s*=\s*\{\s*(-?\d+(?:\.\d+)?)\s*\}/);
+    if (minMatch && maxMatch) {
+      const min = Number(minMatch[1]);
+      const max = Number(maxMatch[1]);
+      if (Number.isFinite(min) && Number.isFinite(max) && max > min) {
+        return { min, max };
+      }
+    }
+  }
+  return null;
+}
+
+function inferStart(explicitStart, regions) {
+  const bounds = extractScrubBounds(regions);
+  if (typeof explicitStart === 'number' && Number.isFinite(explicitStart)) {
+    if (bounds) return Math.round(Math.min(bounds.max, Math.max(bounds.min, explicitStart)));
+    return Math.round(explicitStart);
+  }
+  if (bounds) return Math.round((bounds.min + bounds.max) / 2);
+  return 50;
+}
+
+function buildPatch(slot, turn, pending, changes, initial) {
+  const members = Object.entries(changes).map(
+    ([k, buf]) => Buffer.concat([Buffer.from(`${JSON.stringify(k)}:`), buf]),
+  );
+  return Buffer.concat([
+    Buffer.from(`\n;globalThis.__liveFloatMount(${slot},function(React,require,exports){exports.initial=${Math.round(initial)};exports.regions={`),
+    ...members.flatMap((m, i) => (i === 0 ? [m] : [Buffer.from(','), m])),
+    Buffer.from(`};},${pending ? 'true' : 'false'},${turn},null,true);\n`),
+  ]);
+}
+
+function splitIncrementalBatches(srcMap) {
+  const partials = [];
+  const finals = [];
+  for (const [k, v] of Object.entries(srcMap)) {
+    if (v.includes('<Next')) finals.push(k);
+    else partials.push(k);
+  }
+  if (!finals.length && partials.length) {
+    finals.push(partials.pop());
+  }
+  return { partials, finals };
+}
+
+class RegionCompiler {
+  constructor(prefixPath) {
+    this.prefixPath = prefixPath;
+    this.header = fs.readFileSync(prefixPath);
+    this.cache = new Map();
+    this.proc = null;
+    this.rl = null;
+    this.pending = [];
+    this.readyPromise = null;
+    this.queue = Promise.resolve();
+  }
+
+  async ensureStarted() {
+    if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
+      return this.readyPromise;
+    }
+    this.proc = spawn(process.execPath, [path.join(HERE, 'float-js/compile.mjs'), this.prefixPath, '--turns'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.rl = readline.createInterface({ input: this.proc.stdout });
+    const stderrChunks = [];
+    this.proc.stderr.on('data', (chunk) => {
+      if (stderrChunks.length < 16) stderrChunks.push(chunk.toString('utf8'));
+    });
+
+    this.readyPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('compile.mjs READY timeout'));
+        }
+      }, 15000);
+      this.rl.on('line', (line) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          if (line.trim() === 'READY') resolve();
+          else reject(new Error(`compile.mjs not ready: ${line}`));
+          return;
+        }
+        const waiter = this.pending.shift();
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          waiter.resolve(line);
+        }
+      });
+      this.proc.on('exit', (code) => {
+        const errText = stderrChunks.join('').trim().slice(0, 300);
+        const err = new Error(`compile.mjs exited (${code})${errText ? `: ${errText}` : ''}`);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+        while (this.pending.length) {
+          const waiter = this.pending.shift();
+          clearTimeout(waiter.timer);
+          waiter.reject(err);
+        }
+        this.proc = null;
+      });
+    });
+    return this.readyPromise;
+  }
+
+  compile(source, start) {
+    const task = this.queue.then(() => this._compileUnlocked(source, start));
+    this.queue = task.catch(() => {});
+    return task;
+  }
+
+  async _compileUnlocked(source, start) {
+    const normStart = Math.round(Number.isFinite(start) ? start : 50);
+    const cacheKey = `${normStart}\0${source}`;
+    if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
+    if (/\b(?:usePage|useState|useEffect|useMemo|useRef)\b/.test(source)) {
+      throw new Error('No local hook allowed inside a region; bind ui.p directly.');
+    }
+    await this.ensureStarted();
+    const wrapped = `export function usePage(){const [p,setP]=useState(${normStart});return {p,setP}}\n\n<View style={{paddingHorizontal:18}}>${bindRegion(source)}</View>`;
+    const linePromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.pending.findIndex((w) => w.timer === timer);
+        if (idx >= 0) this.pending.splice(idx, 1);
+        reject(new Error('compile.mjs compile timeout'));
+      }, 15000);
+      this.pending.push({ resolve, reject, timer });
+    });
+    this.proc.stdin.write(
+      `${JSON.stringify({ source: wrapped, stream: 'partial', state: {}, region: true })}\n`,
+    );
+    const line = await linePromise;
+    const result = JSON.parse(line);
+    if (result.issue) throw new Error(result.issue);
+    const bundle = Buffer.concat([this.header, Buffer.from(result.module, 'utf8')]);
+    const first = bundle.indexOf(MARK);
+    const second = first >= 0 ? bundle.indexOf(MARK, first + MARK.length) : -1;
+    if (first < 0 || second >= 0 || !bundle.subarray(bundle.length - END.length).equals(END)) {
+      throw new Error('Unexpected region module wrapper');
+    }
+    const body = Buffer.concat([bundle.subarray(first + MARK.length, bundle.length - END.length), Buffer.from('}')]);
+    if (this.cache.size > 512) this.cache.clear();
+    this.cache.set(cacheKey, body);
+    return body;
+  }
+
+  close() {
+    if (this.proc) {
+      try { this.proc.stdin.end(); } catch {}
+      try { this.proc.kill('SIGTERM'); } catch {}
+      this.proc = null;
+    }
+  }
+}
+
+async function compileValidatedRegions(rawText, nextTurn, mountedSrc, start, compiler, alreadySent = false) {
+  const cleaned = stripFences(rawText);
+  const parsed = parseRegions(cleaned, true);
+  if (!Object.keys(parsed).length) throw new Error('No named regions produced.');
+  const controls = Object.entries(mountedSrc)
+    .filter(([, v]) => v.includes('<Scrub'))
+    .map(([k]) => k);
+  const effectiveStart = nextTurn === 1 ? inferStart(start, parsed) : Math.round(start);
+  const finalSrc = {};
+  const finalMod = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (nextTurn > 1 && controls.includes(k)) continue;
+    if (mountedSrc[k] === v) continue;
+    finalMod[k] = await compiler.compile(v, effectiveStart);
+    finalSrc[k] = v;
+  }
+  const merged = { ...mountedSrc, ...finalSrc };
+  if (!Object.values(merged).some((v) => v.includes('<Scrub'))) {
+    throw new Error('Missing Scrub region.');
+  }
+  if (!Object.values(merged).some((v) => v.includes('<Next'))) {
+    throw new Error('Missing Next region.');
+  }
+  if (!Object.keys(finalMod).length && !alreadySent) {
+    throw new Error('No updated regions produced.');
+  }
+  return { finalSrc, finalMod, start: effectiveStart, cleaned };
+}
+
+async function streamDeepSeekChat(apiKey, messages, onCompletePrefix, signal, maxTokens = 1800) {
+  const tStart = performance.now();
+  let ttftMs = null;
+  let reportedModel = null;
+  const res = await fetch(DEEPSEEK_URL, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify({
+      model: DEEPSEEK_MODEL,
+      stream: true,
+      thinking: { type: 'disabled' },
+      temperature: 0.12,
+      max_tokens: maxTokens,
+      messages,
+    }),
+  });
+  if (!res.ok) {
+    const detail = (await res.text()).slice(0, 300);
+    throw new Error(`DeepSeek API HTTP ${res.status}: ${detail}`);
+  }
+  const decoder = new TextDecoder('utf-8');
+  let sseBuf = '';
+  let lineBuf = '';
+  let full = '';
+  for await (const chunk of res.body) {
+    sseBuf += decoder.decode(chunk, { stream: true });
+    let nl;
+    while ((nl = sseBuf.indexOf('\n')) >= 0) {
+      const rawLine = sseBuf.slice(0, nl).trim();
+      sseBuf = sseBuf.slice(nl + 1);
+      if (!rawLine.startsWith('data:')) continue;
+      const data = rawLine.slice(5).trim();
+      if (!data || data === '[DONE]') continue;
+      let payload;
+      try {
+        payload = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      if (typeof payload.model === 'string' && payload.model) {
+        reportedModel = payload.model;
+        if (!payload.model.toLowerCase().includes('flash')) {
+          throw new Error(`Unexpected DeepSeek response model: ${payload.model}`);
+        }
+      }
+      const delta = payload.choices?.[0]?.delta?.content;
+      if (typeof delta !== 'string' || !delta) continue;
+      if (ttftMs === null) ttftMs = Math.round(performance.now() - tStart);
+      full += delta;
+      lineBuf += delta;
+      const lastNl = lineBuf.lastIndexOf('\n');
+      if (lastNl >= 0) {
+        const trailing = lineBuf.length - (lastNl + 1);
+        const prefix = full.slice(0, full.length - trailing);
+        lineBuf = lineBuf.slice(lastNl + 1);
+        if (onCompletePrefix) await onCompletePrefix(prefix);
+      }
+    }
+  }
+  return {
+    text: full,
+    ttftMs,
+    streamMs: Math.round(performance.now() - tStart),
+    reportedModel,
+  };
+}
+
+function buildSystemGuide(actionViews) {
+  const guidePath = path.join(HERE, actionViews ? 'float-js/action-views.md' : 'float-js/short-delta.md');
+  const guide = fs.readFileSync(guidePath, 'utf8');
+  return `${guide}\n\n注意：不要调用 publish 工具，直接输出按行命名的 MDX 区域（每行 \`区域名: <JSX>\`），不要输出 markdown 代码块、注释或额外解释。`;
+}
+
+function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, spec) {
+  if (nextTurn === 1) {
+    if (spec.actionViews) {
+      return `${spec.request}\n严格输出三行：input: 顶部 View 含简短实时 Text 标题数值和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />；work: 独立主视觉 View（166dp 高，高对比背景）；q: 单个 <Next label="一个操作" /> 按钮。所有动态值必须直接引用 ui.p。`;
+    }
+    return spec.request.replace(/\[\[.*?\]\]/, 'ui.ohlc（已绑定）');
+  }
+  const controls = Object.entries(mountedSrc)
+    .filter(([, v]) => v.includes('<Scrub'))
+    .map(([k]) => k);
+  const replace = Object.keys(mountedSrc).filter((k) => !controls.includes(k));
+  const payload = {
+    click: clickedLabel,
+    value: 'ui.p',
+    keep: controls,
+    replace,
+    asked: historyLabels.slice(1),
+  };
+  const extra = spec.actionViews
+    ? '只输出变动的 work 和 q 区域，不要输出 input，保持滑杆实时值 ui.p 不变。'
+    : '只输出变动的区域，先回答，再给新问题。';
+  return `${JSON.stringify(payload)}\n${extra}`;
+}
+
+class AdbDevice {
+  constructor(serial) {
+    this.serial = serial;
+  }
+
+  async run(args, { input = null, timeout = 15000, check = true, encoding = 'utf8' } = {}) {
+    return new Promise((resolve, reject) => {
+      const child = spawn('adb', ['-s', this.serial, ...args], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const out = [];
+      const err = [];
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          child.kill('SIGKILL');
+          reject(new Error(`adb ${args.join(' ')} timed out`));
+        }
+      }, timeout);
+      child.stdout.on('data', (c) => out.push(c));
+      child.stderr.on('data', (c) => err.push(c));
+      child.on('error', (e) => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          reject(e);
+        }
+      });
+      child.on('close', (code) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const stdoutBuf = Buffer.concat(out);
+        const stderrText = Buffer.concat(err).toString('utf8').trim();
+        if (check && code !== 0) {
+          reject(new Error(`adb ${args.join(' ')} failed (${code}): ${stderrText || stdoutBuf.toString('utf8').trim()}`));
+          return;
+        }
+        resolve(encoding === 'buffer' ? stdoutBuf : stdoutBuf.toString(encoding));
+      });
+      if (input !== null) {
+        child.stdin.write(input);
+      }
+      child.stdin.end();
+    });
+  }
+
+  async ensureReady() {
+    let state = (await this.run(['get-state'], { check: false })).trim();
+    if (state !== 'device' && this.serial.includes(':')) {
+      await execFileAsync('adb', ['connect', this.serial], { timeout: 10000 }).catch(() => {});
+      state = (await this.run(['get-state'], { check: false })).trim();
+    }
+    if (state !== 'device') {
+      throw new Error(`Device ${this.serial} not ready (state=${state || 'offline'})`);
+    }
+    const pkgs = await this.run(['shell', 'pm', 'list', 'packages', HOST_PKG]);
+    if (!pkgs.split(/\r?\n/).some((line) => line.trim() === `package:${HOST_PKG}`)) {
+      throw new Error(`${HOST_PKG} is not installed on ${this.serial}`);
+    }
+    await this.run(['shell', 'cmd', 'appops', 'set', HOST_PKG, 'SYSTEM_ALERT_WINDOW', 'allow']);
+    const power = await this.run(['shell', 'dumpsys', 'power']);
+    if (!power.includes('mWakefulness=Awake')) {
+      await this.run(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
+      await sleep(350);
+    }
+  }
+
+  async read(name, { raw = false } = {}) {
+    if (!/^[a-z0-9._-]+$/.test(name)) throw new Error(`Bad private filename: ${name}`);
+    const text = (await this.run(['exec-out', `run-as ${HOST_PKG} cat files/${name} 2>/dev/null || true`])).trim();
+    if (raw || !text) return text;
+    return JSON.parse(text);
+  }
+
+  async write(name, data) {
+    if (!/^[a-z0-9._-]+$/.test(name)) throw new Error(`Bad private filename: ${name}`);
+    const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    await this.run(
+      ['shell', '-T', `run-as ${HOST_PKG} sh -c 'mkdir -p files && cd files && umask 077 && cat > ${name}.tmp && mv ${name}.tmp ${name}'`],
+      { input: payload },
+    );
+  }
+
+  async stopSession() {
+    try {
+      await this.run(['shell', 'run-as', HOST_PKG, 'touch', 'files/stop'], { check: false, timeout: 5000 });
+      for (let i = 0; i < 30; i += 1) {
+        if (!(await this.read('armed', { raw: true }))) return;
+        await sleep(80);
+      }
+    } catch {}
+  }
+
+  async launchHost() {
+    await this.stopSession();
+    await this.write('fast-enable', '1');
+    await this.run(['shell', 'am', 'start', '-W', '-n', `${HOST_PKG}/.MainActivity`], { timeout: 20000 });
+    for (let i = 0; i < 60; i += 1) {
+      const armed = await this.read('armed', { raw: true });
+      const sockName = await this.read('fast-socket', { raw: true });
+      if (armed && /^livefloat_[0-9a-f]{32}$/.test(sockName)) {
+        return sockName;
+      }
+      const err = (await this.read('error', { raw: true })) || (await this.read('closed', { raw: true }));
+      if (err && !armed) throw new Error(`FloatService failed to arm: ${err}`);
+      await sleep(80);
+    }
+    throw new Error('Timed out waiting for FloatService fast-socket');
+  }
+
+  async publishShell(bundle) {
+    const sha = sha256(bundle).toString('hex');
+    await this.write('index.android.bundle', bundle);
+    await this.write('ready', sha);
+    for (let n = 0; n < 200; n += 1) {
+      if ((await this.read('visible', { raw: true })) === sha) return sha;
+      if (n % 10 === 9) {
+        const err = (await this.read('error', { raw: true })) || (await this.read('closed', { raw: true }));
+        if (err) throw new Error(`Initial bundle failed: ${err}`);
+      }
+      await sleep(30);
+    }
+    throw new Error('Timed out waiting for initial bundle receipt');
+  }
+
+  async waitButtons(timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const data = await this.read('buttons.json');
+      if (Array.isArray(data) && data.length) return data;
+      await sleep(40);
+    }
+    throw new Error('Timed out waiting for floating pill receipt');
+  }
+
+  async tap(x, y) {
+    await this.run(['shell', 'input', 'touchscreen', 'tap', String(Math.round(x)), String(Math.round(y))]);
+  }
+}
+
+class DeviceLane {
+  constructor(adb, socketName) {
+    this.adb = adb;
+    this.socketName = socketName;
+    this.port = null;
+    this.sock = null;
+    this.closed = false;
+    this.failure = '';
+    this.events = [];
+    this.waiters = new Set();
+    this.turnSignal = false;
+  }
+
+  async connect() {
+    const portStr = (await this.adb.run(['forward', 'tcp:0', `localabstract:${this.socketName}`])).trim();
+    if (!/^\d+$/.test(portStr)) throw new Error(`Unexpected adb forward output: ${portStr}`);
+    this.port = portStr;
+    await new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: Number(portStr) });
+      sock.setNoDelay(true);
+      sock.once('connect', () => {
+        this.sock = sock;
+        resolve();
+      });
+      sock.once('error', (err) => {
+        reject(err);
+      });
+      let buf = '';
+      sock.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (!line.trim()) continue;
+          try {
+            const event = JSON.parse(line);
+            this.events.push(event);
+            if (event.type === 'error') {
+              this._fail(event.reason || 'FAST_ERROR');
+            } else {
+              this._notify();
+            }
+          } catch (e) {
+            this._fail(`BAD_EVENT: ${e.message}`);
+          }
+        }
+      });
+      sock.on('close', () => {
+        if (!this.closed) this._fail(this.failure || 'LANE_DISCONNECTED');
+      });
+      sock.on('error', (e) => {
+        if (!this.closed) this._fail(`SOCKET_ERROR: ${e.message}`);
+      });
+    });
+    const { event: ready } = await this.waitWithIndex((e) => e.type === 'ready', 0, 5000);
+    this.turnSignal = ready.turnSignal === true;
+  }
+
+  _notify() {
+    for (const w of Array.from(this.waiters)) w.check();
+  }
+
+  _fail(reason) {
+    if (!this.failure) this.failure = reason;
+    this._notify();
+  }
+
+  alive() {
+    return !this.closed && !this.failure;
+  }
+
+  async waitWithIndex(predicate, startIdx = 0, timeoutMs = 5000, signal = null) {
+    return new Promise((resolve, reject) => {
+      let cursor = startIdx;
+      let timer = null;
+      let finished = false;
+      const finish = (fn, val) => {
+        if (finished) return;
+        finished = true;
+        if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        this.waiters.delete(waiter);
+        fn(val);
+      };
+      const onAbort = () => finish(reject, new Error('ABORTED'));
+      const waiter = {
+        check: () => {
+          for (let i = cursor; i < this.events.length; i += 1) {
+            if (predicate(this.events[i], i)) {
+              finish(resolve, { event: this.events[i], index: i });
+              return;
+            }
+          }
+          cursor = this.events.length;
+          if (this.closed || this.failure) {
+            finish(reject, new Error(this.failure || 'LANE_CLOSED'));
+          }
+        },
+      };
+      this.waiters.add(waiter);
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      timer = setTimeout(() => finish(reject, new Error('LANE_EVENT_TIMEOUT')), timeoutMs);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      waiter.check();
+    });
+  }
+
+  modelStarted(slot, turn) {
+    if (!this.turnSignal || !this.alive() || !this.sock) return;
+    const pkt = Buffer.alloc(12);
+    pkt.writeInt32BE(-1, 0);
+    pkt.writeInt32BE(slot, 4);
+    pkt.writeInt32BE(turn, 8);
+    this.sock.write(pkt);
+  }
+
+  async push(codeBuf, revision, timeoutMs = 10000, signal = null) {
+    if (codeBuf.length > MAX_SPLIT_BYTES) {
+      throw new Error(`Split exceeds ${MAX_SPLIT_BYTES} bytes (${codeBuf.length})`);
+    }
+    if (!this.alive() || !this.sock) throw new Error(this.failure || 'LANE_CLOSED');
+    const digest = sha256(codeBuf);
+    const digestHex = digest.toString('hex');
+    const pos = this.events.length;
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeInt32BE(codeBuf.length, 0);
+    this.sock.write(Buffer.concat([lenBuf, digest, codeBuf]));
+    const { event } = await this.waitWithIndex(
+      (e) => e.type === 'tree' && e.tree?.revision === revision && e.frame?.sha256 === digestHex,
+      pos,
+      timeoutMs,
+      signal,
+    );
+    return { sha: digestHex, tree: event.tree, frame: event.frame };
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this._notify();
+    if (this.sock) {
+      try { this.sock.destroy(); } catch {}
+      this.sock = null;
+    }
+    if (this.port) {
+      const p = this.port;
+      this.port = null;
+      await this.adb.run(['forward', '--remove', `tcp:${p}`], { check: false, timeout: 5000 }).catch(() => {});
+    }
+  }
+}
+
+function normalizeWidgetBody(body) {
+  const label = String(body.label || '工具卡').replace(/\s+/g, ' ').trim().slice(0, 10) || '工具卡';
+  const request = String(body.request || body.prompt || '').trim();
+  if (!request) throw new Error('Missing widget request/prompt');
+  const screenW = Number(body.screenWidth) > 0 ? Number(body.screenWidth) : 1080;
+  const screenH = Number(body.screenHeight) > 0 ? Number(body.screenHeight) : 2424;
+  let x = Number(body.x);
+  let y = Number(body.y);
+  if (!Number.isFinite(x)) x = 0.5;
+  if (!Number.isFinite(y)) y = 0.22;
+  if (x > 1) x = x / screenW;
+  if (y > 1) y = y / screenH;
+  x = Math.min(0.92, Math.max(0.08, x));
+  y = Math.min(0.86, Math.max(0.14, y));
+  const bg = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#171717';
+  const fg = /^#[0-9a-fA-F]{6}$/.test(body.fg || '') ? body.fg : '#FFFFFF';
+  const shape = body.shape === 'rounded' ? 'rounded' : 'pill';
+  const isShortCase =
+    body.case === 'short' ||
+    (body.actionViews === false && /K\s*线|做空|回补价|ohlc/i.test(`${label} ${request}`));
+  const start =
+    typeof body.start === 'number' && Number.isFinite(body.start)
+      ? Math.round(body.start)
+      : isShortCase
+        ? 100
+        : null;
+  return {
+    label,
+    request,
+    x,
+    y,
+    bg,
+    fg,
+    shape,
+    start,
+    actionViews: isShortCase ? false : body.actionViews !== false,
+    autoOpen: body.autoOpen === true,
+    source: typeof body.source === 'string' ? body.source : 'api',
+  };
+}
+
+class WidgetBridgeServer {
+  constructor(opts, apiKey) {
+    this.opts = opts;
+    this.apiKey = apiKey;
+    this.prefixPath = resolvePrefix(opts.qaRoot, opts.prefix);
+    this.compiler = new RegionCompiler(this.prefixPath);
+    this.adb = new AdbDevice(opts.serial);
+    this.active = null;
+    this.lastSummary = null;
+    this.launchChain = Promise.resolve();
+  }
+
+  log(msg) {
+    const ts = new Date().toISOString();
+    console.log(`[${ts}] ${msg}`);
+  }
+
+  statusSnapshot() {
+    const cur = this.active;
+    return {
+      ok: true,
+      model: DEEPSEEK_MODEL,
+      provider: 'deepseek',
+      serial: this.opts.serial,
+      prefix: this.prefixPath,
+      activeSession: cur
+        ? {
+            sessionId: cur.id,
+            label: cur.spec.label,
+            source: cur.spec.source,
+            state: cur.state,
+            turn: cur.turn,
+            revision: cur.revision,
+            pill: cur.pill,
+            lastTimings: cur.lastTimings,
+            lastError: cur.lastError,
+            startedAt: cur.startedAt,
+          }
+        : null,
+      lastSummary: this.lastSummary,
+    };
+  }
+
+  async stopActive() {
+    const prev = this.active;
+    if (!prev) {
+      await this.adb.stopSession();
+      return;
+    }
+    this.active = null;
+    prev.state = 'stopping';
+    prev.abort.abort();
+    await prev.lane?.close().catch(() => {});
+    await this.adb.stopSession();
+    this.lastSummary = {
+      sessionId: prev.id,
+      label: prev.spec.label,
+      turns: prev.turn,
+      revision: prev.revision,
+      lastTimings: prev.lastTimings,
+      lastError: prev.lastError,
+      endedAt: new Date().toISOString(),
+    };
+  }
+
+  async startWidget(rawBody) {
+    const spec = normalizeWidgetBody(rawBody);
+    const queued = this.launchChain.then(() => this._startWidgetUnlocked(spec));
+    this.launchChain = queued.catch(() => {});
+    return queued;
+  }
+
+  async _startWidgetUnlocked(spec) {
+    await this.stopActive();
+    await this.adb.ensureReady();
+    await this.compiler.ensureStarted();
+
+    const sessionId = crypto.randomBytes(6).toString('hex');
+    const abort = new AbortController();
+    const session = {
+      id: sessionId,
+      spec,
+      abort,
+      lane: null,
+      state: 'arming',
+      pill: null,
+      turn: 0,
+      revision: 0,
+      startValue: spec.start,
+      lastTimings: null,
+      lastError: null,
+      startedAt: new Date().toISOString(),
+    };
+    this.active = session;
+
+    const sockName = await this.adb.launchHost();
+    const lane = new DeviceLane(this.adb, sockName);
+    session.lane = lane;
+    await lane.connect();
+
+    const trigger = {
+      widgets: [{ label: spec.label, x: spec.x, y: spec.y, bg: spec.bg, fg: spec.fg, shape: spec.shape }],
+    };
+    await this.adb.write('trigger', JSON.stringify(trigger));
+    const buttons = await this.adb.waitButtons(8000);
+    const pill = buttons[0];
+    session.pill = pill;
+
+    const modeFlag = spec.actionViews ? 'true' : 'false';
+    const shell = Buffer.concat([
+      this.compiler.header,
+      Buffer.from(`\n;globalThis.__liveFloatStart(${JSON.stringify([spec.label])},-1,null,false,true,${modeFlag});\n`),
+    ]);
+    await this.adb.publishShell(shell);
+    await lane.waitWithIndex((e) => e.type === 'tree' && e.tree?.revision === 0, 0, 10000, abort.signal);
+
+    session.state = 'pill_ready';
+    this.log(
+      `[session ${sessionId}] pill ready label=${JSON.stringify(spec.label)} pos=(${pill.x},${pill.y},${pill.w}x${pill.h}) source=${spec.source}`,
+    );
+
+    if (spec.autoOpen) {
+      await sleep(220);
+      await this.adb.tap(pill.x + pill.w / 2, pill.y + pill.h / 2);
+      session.state = 'opening';
+    }
+
+    this._runSessionLoop(session).catch((err) => {
+      if (err.message !== 'ABORTED') {
+        session.lastError = err.message;
+        this.log(`[session ${sessionId}] loop error: ${err.message}`);
+      }
+      if (this.active === session) {
+        this.active = null;
+        this.lastSummary = {
+          sessionId: session.id,
+          label: session.spec.label,
+          turns: session.turn,
+          revision: session.revision,
+          lastTimings: session.lastTimings,
+          lastError: session.lastError,
+          endedAt: new Date().toISOString(),
+        };
+      }
+      lane.close().catch(() => {});
+    });
+
+    return {
+      ok: true,
+      sessionId,
+      status: session.state,
+      pill,
+      label: spec.label,
+      model: DEEPSEEK_MODEL,
+    };
+  }
+
+  async _runSessionLoop(session) {
+    const { lane, abort, spec } = session;
+    await lane.waitWithIndex((e) => e.type === 'selection' && e.index === 0, 0, 30 * 60 * 1000, abort.signal);
+    session.state = 'generating';
+    this.log(`[session ${session.id}] slot 0 tapped`);
+
+    const messages = [{ role: 'system', content: buildSystemGuide(spec.actionViews) }];
+    const mountedSrc = {};
+    const historyLabels = [];
+    let lastActionSerial = 0;
+
+    const pushRegions = async (nextTurn, pending, srcMap, modMap) => {
+      const startVal = session.startValue ?? 50;
+      const code = buildPatch(0, nextTurn, pending, modMap, startVal);
+      const res = await lane.push(code, session.revision + 1, 10000, abort.signal);
+      session.revision += 1;
+      Object.assign(mountedSrc, srcMap);
+      this.log(
+        `[session ${session.id}] patch turn=${nextTurn} rev=${session.revision} pending=${pending} regions=${JSON.stringify(Object.keys(modMap))} bytes=${code.length}`,
+      );
+      return res;
+    };
+
+    const runTurn = async (nextTurn, clickedLabel) => {
+      session.turn = nextTurn;
+      session.state = 'generating';
+      const turnStart = performance.now();
+      let firstRegionMs = null;
+      const userMsg = buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, spec);
+      messages.push({ role: 'user', content: userMsg });
+      lane.modelStarted(0, nextTurn);
+
+      const sentSrc = {};
+      let pushChain = Promise.resolve();
+
+      const enqueuePartial = (prefix) => {
+        pushChain = pushChain.then(async () => {
+          if (abort.signal.aborted) return;
+          let parsed;
+          try {
+            parsed = parseRegions(stripFences(prefix), false);
+          } catch {
+            return;
+          }
+          if (nextTurn === 1 && session.startValue === null) {
+            const bounds = extractScrubBounds(parsed);
+            if (bounds) session.startValue = Math.round((bounds.min + bounds.max) / 2);
+          }
+          const controls = Object.entries(mountedSrc)
+            .filter(([, v]) => v.includes('<Scrub'))
+            .map(([k]) => k);
+          const batchSrc = {};
+          const batchMod = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v.includes('<Next') || sentSrc[k] === v || mountedSrc[k] === v) continue;
+            if (nextTurn > 1 && controls.includes(k)) continue;
+            try {
+              batchMod[k] = await this.compiler.compile(v, session.startValue ?? 50);
+              batchSrc[k] = v;
+            } catch {
+              continue;
+            }
+          }
+          if (Object.keys(batchMod).length) {
+            await pushRegions(nextTurn, true, batchSrc, batchMod);
+            Object.assign(sentSrc, batchSrc);
+            if (firstRegionMs === null) firstRegionMs = Math.round(performance.now() - turnStart);
+          }
+        }).catch(() => {});
+      };
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const gen = await streamDeepSeekChat(
+          this.apiKey,
+          messages,
+          attempt === 0 ? enqueuePartial : null,
+          abort.signal,
+        );
+        await pushChain;
+        try {
+          const compiled = await compileValidatedRegions(
+            gen.text,
+            nextTurn,
+            mountedSrc,
+            session.startValue,
+            this.compiler,
+            Object.keys(sentSrc).length > 0,
+          );
+          if (nextTurn === 1) session.startValue = compiled.start;
+          const { partials, finals } = splitIncrementalBatches(compiled.finalSrc);
+          if (attempt > 0 && partials.length) {
+            for (const k of partials) {
+              await pushRegions(nextTurn, true, { [k]: compiled.finalSrc[k] }, { [k]: compiled.finalMod[k] });
+              if (firstRegionMs === null) firstRegionMs = Math.round(performance.now() - turnStart);
+            }
+          }
+          const finalKeys = attempt > 0 ? finals : Object.keys(compiled.finalMod);
+          const fSrc = {};
+          const fMod = {};
+          for (const k of finalKeys) {
+            fSrc[k] = compiled.finalSrc[k];
+            fMod[k] = compiled.finalMod[k];
+          }
+          await pushRegions(nextTurn, false, fSrc, fMod);
+          messages.push({ role: 'assistant', content: compiled.cleaned });
+          const totalMs = Math.round(performance.now() - turnStart);
+          session.lastTimings = {
+            turn: nextTurn,
+            ttftMs: gen.ttftMs,
+            firstRegionMs: firstRegionMs ?? totalMs,
+            totalMs,
+            streamMs: gen.streamMs,
+            model: gen.reportedModel || DEEPSEEK_MODEL,
+            regions: Object.keys({ ...sentSrc, ...compiled.finalSrc }),
+            attempt: attempt + 1,
+          };
+          session.state = 'ready';
+          this.log(`[session ${session.id}] turn=${nextTurn} ready timings=${JSON.stringify(session.lastTimings)}`);
+          return;
+        } catch (err) {
+          this.log(`[session ${session.id}] repair attempt=${attempt + 1} err=${err.message}`);
+          if (attempt === 2) {
+            await lane.push(Buffer.from('\n;globalThis.__liveFloatFail(0);\n'), session.revision + 1, 5000, abort.signal).catch(() => {});
+            throw err;
+          }
+          messages.push({ role: 'assistant', content: stripFences(gen.text) });
+          messages.push({
+            role: 'user',
+            content: `预检未通过，请仅输出修正后的 \`区域名: <JSX>\` 行：${err.message.slice(0, 420)}`,
+          });
+        }
+      }
+    };
+
+    await runTurn(1, null);
+
+    let cursor = 0;
+    while (lane.alive() && !abort.signal.aborted) {
+      const { event, index } = await lane.waitWithIndex(
+        (e) =>
+          e.type === 'tree' &&
+          e.tree?.event?.slot === 0 &&
+          e.tree?.event?.turn === session.turn &&
+          (e.tree?.event?.serial || 0) > lastActionSerial,
+        cursor,
+        30 * 60 * 1000,
+        abort.signal,
+      );
+      cursor = index + 1;
+      const act = event.tree.event;
+      lastActionSerial = act.serial;
+      historyLabels.push(act.label);
+      this.log(`[session ${session.id}] Next clicked: ${JSON.stringify(act.label)}`);
+      await runTurn(session.turn + 1, act.label);
+    }
+  }
+
+  async testGenerate(rawBody = {}) {
+    await this.compiler.ensureStarted();
+    const spec = normalizeWidgetBody({
+      label: rawBody.label || '咖啡配比',
+      request: rawBody.request || '帮我做一个手冲咖啡粉水比计算卡：粉量范围 10 到 30 克，默认 18 克，固定比例 1:15，实时显示总注水量（ml）。',
+      start: rawBody.start,
+      actionViews: rawBody.actionViews !== false,
+    });
+    const messages = [
+      { role: 'system', content: buildSystemGuide(spec.actionViews) },
+      { role: 'user', content: buildTurnUserPrompt(1, null, {}, [], spec) },
+    ];
+    const t0 = performance.now();
+    const gen = await streamDeepSeekChat(this.apiKey, messages, null, null, 1200);
+    const compiled = await compileValidatedRegions(gen.text, 1, {}, spec.start, this.compiler, false);
+    const totalMs = Math.round(performance.now() - t0);
+    return {
+      ok: true,
+      model: gen.reportedModel || DEEPSEEK_MODEL,
+      ttftMs: gen.ttftMs,
+      streamMs: gen.streamMs,
+      totalMs,
+      start: compiled.start,
+      regions: Object.keys(compiled.finalMod),
+      bytes: Object.fromEntries(Object.entries(compiled.finalMod).map(([k, b]) => [k, b.length])),
+    };
+  }
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let total = 0;
+  for await (const c of req) {
+    total += c.length;
+    if (total > 64 * 1024) throw new Error('Request body too large');
+    chunks.push(c);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const apiKey = getApiKey();
+  const bridge = new WidgetBridgeServer(opts, apiKey);
+  await bridge.compiler.ensureStarted();
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+      if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/status')) {
+        sendJson(res, 200, bridge.statusSnapshot());
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/widget') {
+        const body = await readJsonBody(req);
+        const result = await bridge.startWidget(body);
+        sendJson(res, 202, result);
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/session/stop') {
+        await bridge.stopActive();
+        sendJson(res, 200, { ok: true, status: 'stopped' });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/test/generate') {
+        const body = await readJsonBody(req);
+        const result = await bridge.testGenerate(body);
+        sendJson(res, 200, result);
+        return;
+      }
+      sendJson(res, 404, { ok: false, error: 'Not found' });
+    } catch (err) {
+      bridge.log(`[http error] ${req.method} ${req.url}: ${err.message}`);
+      sendJson(res, 400, { ok: false, error: err.message });
+    }
+  });
+
+  const shutdown = async () => {
+    await bridge.stopActive().catch(() => {});
+    bridge.compiler.close();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+
+  server.listen(opts.port, opts.host, () => {
+    bridge.log(`Widget bridge listening on http://${opts.host}:${opts.port} (model=${DEEPSEEK_MODEL}, serial=${opts.serial})`);
+  });
+}
+
+main().catch((err) => {
+  console.error(`[fatal] ${err.message}`);
+  process.exit(1);
+});
