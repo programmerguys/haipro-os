@@ -25,6 +25,19 @@ const END = Buffer.from('});\n');
 const MAX_SPLIT_BYTES = 256 * 1024;
 const MAX_HTML_BYTES = 512 * 1024;
 const MAX_ICON_BYTES = 256;
+const MAX_SLOT_IMAGES_BYTES = 512 * 1024;
+const MAX_PIN_SLOT_IMAGES_BYTES = 160 * 1024;
+const MAX_SLOTS = 4;
+const SLOT_BOX_MARGIN = 0.03;
+const SLOT_CROP_MAX_EDGE = 280;
+const SLOT_CROP_QUALITY = 80;
+const VISION_MAX_EDGE = 1280;
+const VISION_JPEG_QUALITY = 75;
+const SCREENCAP_TIMEOUT_MS = 5000;
+const VISION_TIMEOUT_MS = 10000;
+const SLOT_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const DATA_IMAGE_URI_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const DEEPSEEK_MODEL = 'deepseek-flash';
 const HTML_ENGINE_RE = /画板|绘画|画画|涂鸦|手绘|草稿纸|白板|写字板|练字|签名|签字|你画我猜|小?游戏|贪吃蛇|俄罗斯方块|扫雷|井字棋|五子棋|2048|打砖块|弹球|飞鸟|跳一跳|记忆翻牌|连连看|迷宫|华容道|数独|物理|粒子|烟花|星空|波形|声波|引力|弹簧|单摆|抛体|折射|干涉|模拟|流体|万花筒|分形|几何动画|旋转立方|钢琴|电子琴|木琴|鼓机|架子鼓|节拍器|调音器|和弦|音频|合成器|音乐|弹奏|计时器?|秒表|倒计时|番茄钟|沙漏|定时器|木鱼|拖拽|拖动排序|连线|自由布局|自由交互|调色盘|取色器|色轮|罗盘|指南针|水平仪|转盘|大转盘|抽签|骰子|硬币|网页|canvas|draw|sketch|paint|whiteboard|doodle|sign(?:ature)?|game|tetris|snake|pong|breakout|flappy|tic.?tac.?toe|gomoku|minesweeper|sudoku|puzzle|particle|physics|pendulum|spring|gravity|fluid|fractal|kaleidoscope|wave|orbital|simulation|animation|piano|keyboard|drum|metronome|tuner|chord|beat\s*maker|sequencer|synth|music|sound|stopwatch|timer|countdown|pomodoro|drag.?and.?drop|color.?picker|wheel|spinner|dice|compass|\b3d\b|\bhtml\b|\bsvg\b/i;
@@ -195,6 +208,353 @@ function extractHtmlIcon(raw) {
   const m = head.match(/<!--\s*icon\s*[:：]\s*([^>]*?)-->/i);
   if (!m) return null;
   return normalizeIconMatrix(m[1]);
+}
+
+function unquoteAttr(val) {
+  const s = String(val || '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function parseTagAttrs(attrText) {
+  const attrs = {};
+  const re = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:\{\s*(?:"([^"]*)"|'([^']*)')\s*\}|"([^"]*)"|'([^']*)')/g;
+  let m;
+  while ((m = re.exec(attrText)) !== null) {
+    const key = m[1];
+    const val = m[2] ?? m[3] ?? m[4] ?? m[5] ?? '';
+    attrs[key] = val.trim();
+  }
+  return attrs;
+}
+
+function extractRnSlots(input, limit = MAX_SLOTS) {
+  const combined = typeof input === 'string'
+    ? input
+    : input && typeof input === 'object'
+      ? Object.values(input).filter((v) => typeof v === 'string').join('\n')
+      : '';
+  if (!combined || !combined.includes('SlotImage')) return [];
+  const slots = [];
+  const seen = new Set();
+  const re = /<SlotImage\b([^>]*?)(?:\/>|>)/g;
+  let m;
+  while ((m = re.exec(combined)) !== null && slots.length < limit) {
+    const attrs = parseTagAttrs(m[1]);
+    const id = unquoteAttr(attrs.id);
+    const query = unquoteAttr(attrs.query);
+    if (!SLOT_ID_RE.test(id) || !query || seen.has(id)) continue;
+    seen.add(id);
+    slots.push({ id, query: query.slice(0, 80) });
+  }
+  return slots;
+}
+
+function extractHtmlSlots(html, limit = MAX_SLOTS) {
+  const text = String(html || '');
+  if (!text) return [];
+  const slots = [];
+  const seen = new Set();
+  const push = (idRaw, queryRaw) => {
+    if (slots.length >= limit) return;
+    const id = unquoteAttr(idRaw);
+    const query = unquoteAttr(queryRaw);
+    if (!SLOT_ID_RE.test(id) || !query || seen.has(id)) return;
+    // Ignore obvious JS template/placeholder expressions like ${...}.
+    if (query.includes('${') || query.includes("'+") || query.includes('"+')) return;
+    seen.add(id);
+    slots.push({ id, query: query.slice(0, 80) });
+  };
+
+  // 1) Optional explicit metadata comment: <!-- slots: [{"id":"egg","query":"煮鸡蛋"}] -->
+  const metaRe = /<!--\s*slots\s*[:：]\s*(\[[\s\S]*?\])\s*-->/gi;
+  let mm;
+  while ((mm = metaRe.exec(text)) !== null && slots.length < limit) {
+    try {
+      const arr = JSON.parse(mm[1]);
+      if (Array.isArray(arr)) {
+        for (const item of arr) push(item?.id ?? item?.slot, item?.query);
+      }
+    } catch {}
+  }
+
+  // 2) Static HTML attributes in any order: <img data-slot="egg" data-query="煮鸡蛋" />
+  if (/data-slot\s*=/i.test(text) && slots.length < limit) {
+    const re = /<[A-Za-z][A-Za-z0-9-]*\b([^>]*?\bdata-slot\s*=[^>]*)>/gi;
+    let m;
+    while ((m = re.exec(text)) !== null && slots.length < limit) {
+      const attrs = parseTagAttrs(m[1]);
+      push(attrs['data-slot'], attrs['data-query'] || attrs.alt || attrs.title);
+    }
+  }
+
+  // 3) Dynamic JS-rendered templates referencing data-slot with array objects ({id:'egg', query:'煮鸡蛋'}).
+  if (slots.length < limit && /data-slot|dataset\.slot/i.test(text)) {
+    const scriptBlocks = text.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
+    for (const block of scriptBlocks) {
+      const objRe = /\{[^{}]*\}/g;
+      let om;
+      while ((om = objRe.exec(block)) !== null && slots.length < limit) {
+        const obj = om[0];
+        const idMatch = obj.match(/\b(?:id|slot)\s*:\s*(?:"([^"]+)"|'([^']+)')/);
+        const qMatch = obj.match(/\bquery\s*:\s*(?:"([^"]+)"|'([^']+)')/);
+        if (idMatch && qMatch) {
+          push(idMatch[1] ?? idMatch[2], qMatch[1] ?? qMatch[2]);
+        }
+      }
+    }
+  }
+
+  return slots;
+}
+
+function clampSlotBox(box, marginRatio = SLOT_BOX_MARGIN) {
+  if (!Array.isArray(box) || box.length !== 4) return null;
+  const nums = box.map((n) => Number(n));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  let [ymin, xmin, ymax, xmax] = nums;
+  ymin = Math.max(0, Math.min(1000, ymin));
+  xmin = Math.max(0, Math.min(1000, xmin));
+  ymax = Math.max(0, Math.min(1000, ymax));
+  xmax = Math.max(0, Math.min(1000, xmax));
+  const h = ymax - ymin;
+  const w = xmax - xmin;
+  if (h < 10 || w < 10) return null;
+  const padY = h * Math.max(0, marginRatio);
+  const padX = w * Math.max(0, marginRatio);
+  return [
+    Math.max(0, Math.floor(ymin - padY)),
+    Math.max(0, Math.floor(xmin - padX)),
+    Math.min(1000, Math.ceil(ymax + padY)),
+    Math.min(1000, Math.ceil(xmax + padX)),
+  ];
+}
+
+function sanitizeSlotImagesPayload(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const images = {};
+  if (raw.images && typeof raw.images === 'object' && !Array.isArray(raw.images)) {
+    for (const [k, v] of Object.entries(raw.images)) {
+      if (Object.keys(images).length >= 8) break;
+      if (!SLOT_ID_RE.test(k)) continue;
+      if (typeof v !== 'string' || v.length > 256 * 1024 || !DATA_IMAGE_URI_RE.test(v)) continue;
+      images[k] = v;
+    }
+  }
+  const missing = [];
+  const seenMissing = new Set();
+  if (Array.isArray(raw.missing)) {
+    for (const k of raw.missing) {
+      if (missing.length >= 8) break;
+      if (typeof k !== 'string' || !SLOT_ID_RE.test(k)) continue;
+      if (Object.prototype.hasOwnProperty.call(images, k) || seenMissing.has(k)) continue;
+      seenMissing.add(k);
+      missing.push(k);
+    }
+  }
+  if (!Object.keys(images).length && !missing.length) return null;
+  return { images, missing };
+}
+
+function encodeSlotImagesFrame(slot, turn, rawPayload) {
+  if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
+    throw new Error(`Invalid slot index: ${slot}`);
+  }
+  if (!Number.isInteger(turn) || turn < 1 || turn > 1_000_000) {
+    throw new Error(`Invalid turn: ${turn}`);
+  }
+  const payload = sanitizeSlotImagesPayload(rawPayload);
+  if (!payload) return null;
+  const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  if (jsonBuf.length < 1 || jsonBuf.length > MAX_SLOT_IMAGES_BYTES) {
+    throw new Error(`Slot images payload exceeds ${MAX_SLOT_IMAGES_BYTES} bytes (${jsonBuf.length})`);
+  }
+  const hdr = Buffer.alloc(16);
+  hdr.writeInt32BE(-4, 0);
+  hdr.writeInt32BE(slot, 4);
+  hdr.writeInt32BE(turn, 8);
+  hdr.writeInt32BE(jsonBuf.length, 12);
+  return {
+    buf: Buffer.concat([hdr, jsonBuf]),
+    payload,
+    jsonBytes: jsonBuf.length,
+    imageCount: Object.keys(payload.images).length,
+    missingCount: payload.missing.length,
+  };
+}
+
+function runPythonBuffer(script, args, inputBuf, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('python3', ['-c', script, ...args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const out = [];
+    const err = [];
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        child.kill('SIGKILL');
+        reject(new Error('python3 image helper timed out'));
+      }
+    }, timeoutMs);
+    child.stdout.on('data', (c) => out.push(c));
+    child.stderr.on('data', (c) => err.push(c));
+    child.on('error', (e) => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        reject(e);
+      }
+    });
+    child.on('close', (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        reject(new Error(`python3 image helper failed (${code}): ${Buffer.concat(err).toString('utf8').trim().slice(0, 240)}`));
+        return;
+      }
+      resolve(Buffer.concat(out));
+    });
+    if (inputBuf) child.stdin.write(inputBuf);
+    child.stdin.end();
+  });
+}
+
+const PY_PREPARE_VISION = `
+import io, sys
+from PIL import Image
+max_edge = int(sys.argv[1])
+quality = int(sys.argv[2])
+img = Image.open(io.BytesIO(sys.stdin.buffer.read())).convert("RGB")
+img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+out = io.BytesIO()
+img.save(out, format="JPEG", quality=quality, optimize=True)
+sys.stdout.buffer.write(out.getvalue())
+`;
+
+const PY_CROP_SLOTS = `
+import base64, io, json, math, sys
+from PIL import Image
+spec = json.loads(sys.argv[1])
+max_edge = int(sys.argv[2])
+quality = int(sys.argv[3])
+img = Image.open(io.BytesIO(sys.stdin.buffer.read())).convert("RGB")
+w, h = img.size
+images = {}
+sizes = {}
+missing = []
+for item in spec:
+    sid = item["id"]
+    ymin, xmin, ymax, xmax = item["box"]
+    left = max(0, min(w - 1, math.floor(xmin / 1000.0 * w)))
+    top = max(0, min(h - 1, math.floor(ymin / 1000.0 * h)))
+    right = max(left + 1, min(w, math.ceil(xmax / 1000.0 * w)))
+    bottom = max(top + 1, min(h, math.ceil(ymax / 1000.0 * h)))
+    if right - left < 8 or bottom - top < 8:
+        missing.append(sid)
+        continue
+    crop = img.crop((left, top, right, bottom))
+    crop.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    crop.save(buf, format="JPEG", quality=quality, optimize=True)
+    raw = buf.getvalue()
+    sizes[sid] = len(raw)
+    images[sid] = "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+sys.stdout.write(json.dumps({"images": images, "sizes": sizes, "missing": missing}))
+`;
+
+async function prepareVisionJpeg(pngBuf, maxEdge = VISION_MAX_EDGE, quality = VISION_JPEG_QUALITY) {
+  return runPythonBuffer(PY_PREPARE_VISION, [String(maxEdge), String(quality)], pngBuf, 6000);
+}
+
+async function cropSlotsFromPng(pngBuf, boxes, maxEdge = SLOT_CROP_MAX_EDGE, quality = SLOT_CROP_QUALITY) {
+  if (!boxes.length) return { images: {}, sizes: {}, missing: [] };
+  const raw = await runPythonBuffer(
+    PY_CROP_SLOTS,
+    [JSON.stringify(boxes), String(maxEdge), String(quality)],
+    pngBuf,
+    8000,
+  );
+  return JSON.parse(raw.toString('utf8'));
+}
+
+async function callDeepSeekVisionBoxes(apiKey, visionJpegBuf, slots, signal = null, timeoutMs = VISION_TIMEOUT_MS) {
+  const t0 = performance.now();
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) throw new Error('ABORTED');
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(new Error('VISION_TIMEOUT')), timeoutMs);
+  try {
+    const queryList = slots.map((s) => ({ id: s.id, query: s.query }));
+    const promptText =
+      '你是手机屏幕视觉定位器。请在这张手机截图中定位下列实物/元素（紧贴物体边缘，不要包含大面积无关文字或空白）。\n' +
+      '只返回 JSON：{"slots":[{"id":string,"found":boolean,"box":[ymin,xmin,ymax,xmax]}]}\n' +
+      '其中坐标是 0 到 1000 的归一化整数（0=上/左，1000=下/右）。' +
+      '如果画面中不存在、太模糊或无法确定该物体，必须返回 found:false 且 box:[0,0,0,0]。\n' +
+      `待定位清单：${JSON.stringify(queryList)}`;
+    const res = await fetch(DEEPSEEK_URL, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: DEEPSEEK_MODEL,
+        thinking: { type: 'disabled' },
+        temperature: 0,
+        max_tokens: 400,
+        response_format: { type: 'json_object' },
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: promptText },
+            {
+              type: 'image_url',
+              image_url: { url: `data:image/jpeg;base64,${visionJpegBuf.toString('base64')}` },
+            },
+          ],
+        }],
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`DeepSeek Vision HTTP ${res.status}: ${(await res.text()).slice(0, 240)}`);
+    }
+    const json = await res.json();
+    const rawContent = String(json.choices?.[0]?.message?.content || '').trim();
+    const stripped = rawContent.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
+    const parsed = JSON.parse(stripped);
+    const items = Array.isArray(parsed?.slots) ? parsed.slots : [];
+    const byId = new Map();
+    for (const item of items) {
+      if (item && typeof item.id === 'string' && !byId.has(item.id)) byId.set(item.id, item);
+    }
+    const found = [];
+    const missing = [];
+    for (const slot of slots) {
+      const hit = byId.get(slot.id);
+      const clamped = hit?.found ? clampSlotBox(hit.box) : null;
+      if (clamped) found.push({ id: slot.id, box: clamped });
+      else missing.push(slot.id);
+    }
+    return {
+      found,
+      missing,
+      model: json.model || DEEPSEEK_MODEL,
+      usage: json.usage || null,
+      visionMs: Math.round(performance.now() - t0),
+    };
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+  }
 }
 
 function parseRegions(raw, complete) {
@@ -526,7 +886,7 @@ function buildHtmlSystemGuide() {
 
 function buildHtmlTurnPrompt(nextTurn, clickedLabel, spec) {
   if (nextTurn === 1) {
-    return `请为需求「${spec.label}」直接生成一个完整、离线可运行、通透极简的单文件 HTML5 互动微应用。第 1 行先输出 \`<!-- icon: 8行8字符用/分隔 -->\` 专属点阵图标（\`.\` 空白、\`#\` 主墨 #1B1B1B、\`*\` 橙色强调点 #FF5A1F），紧接着输出 HTML 文档（不要 markdown 代码块，不要外部 CDN，背景透明，默认紧凑 260–380px 高，初始化后调用 window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))）：\n${spec.request}`;
+    return `请为需求「${spec.label}」直接生成一个完整、离线可运行、通透极简的单文件 HTML5 互动微应用。第 1 行先输出 \`<!-- icon: 8行8字符用/分隔 -->\` 专属点阵图标（\`.\` 空白、\`#\` 主墨 #1B1B1B、\`*\` 橙色强调点 #FF5A1F），紧接着输出 HTML 文档（不要 markdown 代码块，不要外部 CDN，背景透明，默认紧凑 260–380px 高，初始化后调用 window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))）。仅当当前需求明显受益于展示屏幕实物图（如食物/食材/菜品/商品/穿搭/局部参考图）时，可在合适位置放最多 4 个 \`<img data-slot="id" data-query="中文物体名" alt="中文物体名" style="width:64px;height:64px;border-radius:12px;object-fit:cover;background:rgba(0,0,0,0.06);" />\`（静态直出最优；若用 JS 循环渲染，请同时在对象中写明 \`id\` 与 \`query\` 字段；不要填 src，不要外部 URL；无需图片时完全不要放）：\n${spec.request}`;
   }
   return `用户点击了交互按钮「${clickedLabel}」。请基于当前需求「${spec.label}」返回升级/切换后的完整自包含 HTML5 单文件文档（仍保持背景透明、无外部 CDN、紧凑一屏、调用 window.LiveFloat?.ready(...)）。不要输出 markdown 代码块或解释。`;
 }
@@ -540,7 +900,7 @@ function buildSystemGuide(actionViews) {
 function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, spec) {
   if (nextTurn === 1) {
     if (spec.actionViews) {
-      return `${spec.request}\n第 1 行先输出一枚贴合主题的专属 8×8 点阵图标：\`icon: ......../..####../...\`（8 行以 \`/\` 分隔，每行 8 字符，\`.\` 空白、\`#\` 主墨 #1B1B1B、\`*\` 品牌橙 #FF5A1F 强调点 1–5 颗）。\n随后输出命名 MDX 区域（每行 \`区域名: <JSX>\`）：无白名单限制，也不强制要求 Scrub 或 Next！如需连续调节参数可放可选的 input 行（含简短数值 Text 和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />）；work 行设计干净通透的主视觉 View（不要套深色/黑色/彩色整块底板，默认紧凑约 180-230dp，善用 rgba(0,0,0,0.06) 12dp 浅灰内嵌块、rgba(0,0,0,0.08) 细分割线、克制单点强调色 #FF5A1F，可自由使用 Pressable、useState、ScrollView、TextInput 以及全部内置组件如 StatTile/RangeMeter/SegmentBar/InfoRow/StatusTag/TaskList/ChoiceSet/StepControl/Accordion/CardDeck/ScoreKeeper/SwitchRow 等）；如有后续 AI 切换操作可放可选的 q 行（<Next label="一个操作" />）。`;
+      return `${spec.request}\n第 1 行先输出一枚贴合主题的专属 8×8 点阵图标：\`icon: ......../..####../...\`（8 行以 \`/\` 分隔，每行 8 字符，\`.\` 空白、\`#\` 主墨 #1B1B1B、\`*\` 品牌橙 #FF5A1F 强调点 1–5 颗）。\n随后输出命名 MDX 区域（每行 \`区域名: <JSX>\`）：无白名单限制，也不强制要求 Scrub 或 Next！如需连续调节参数可放可选的 input 行（含简短数值 Text 和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />）；work 行设计干净通透的主视觉 View（不要套深色/黑色/彩色整块底板，默认紧凑约 180-230dp，善用 rgba(0,0,0,0.06) 12dp 浅灰内嵌块、rgba(0,0,0,0.08) 细分割线、克制单点强调色 #FF5A1F，可自由使用 Pressable、useState、ScrollView、TextInput 以及全部内置组件如 StatTile/RangeMeter/SegmentBar/InfoRow/StatusTag/TaskList/ChoiceSet/StepControl/Accordion/CardDeck/ScoreKeeper/SwitchRow/SlotImage 等）；仅当需求明显受益于屏幕实物裁图（食材/菜品/商品/穿搭等）时，最多放置 4 个 \`<SlotImage id="egg" query="煮鸡蛋" width={64} height={64} radius={12} />\`（无需图片时完全不声明）；如有后续 AI 切换操作可放可选的 q 行（<Next label="一个操作" />）。`;
     }
     return spec.request.replace(/\[\[.*?\]\]/, 'ui.ohlc（已绑定）');
   }
@@ -700,6 +1060,17 @@ class AdbDevice {
 
   async tap(x, y) {
     await this.run(['shell', 'input', 'touchscreen', 'tap', String(Math.round(x)), String(Math.round(y))]);
+  }
+
+  async captureScreenPng(timeoutMs = SCREENCAP_TIMEOUT_MS) {
+    const buf = await this.run(['exec-out', 'screencap', '-p'], {
+      encoding: 'buffer',
+      timeout: timeoutMs,
+    });
+    if (!Buffer.isBuffer(buf) || buf.length < 16 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+      throw new Error(`Invalid screencap PNG (${buf?.length || 0} bytes)`);
+    }
+    return buf;
   }
 }
 
@@ -880,6 +1251,38 @@ class DeviceLane {
     return { sha: digestHex, bounds: event };
   }
 
+  async pushSlotImages(slot, turn, rawPayload, timeoutMs = 6000, signal = null) {
+    if (!this.alive() || !this.sock) return null;
+    const encoded = encodeSlotImagesFrame(slot, turn, rawPayload);
+    if (!encoded) return null;
+    const pos = this.events.length;
+    this.sock.write(encoded.buf);
+    try {
+      const { event } = await this.waitWithIndex(
+        (e) => (e.type === 'slot_images' || e.type === 'slot_images_rejected') &&
+          e.slot === slot && e.turn === turn,
+        pos,
+        timeoutMs,
+        signal,
+      );
+      return {
+        acked: event.type === 'slot_images',
+        jsonBytes: encoded.jsonBytes,
+        imageCount: encoded.imageCount,
+        missingCount: encoded.missingCount,
+        payload: encoded.payload,
+      };
+    } catch {
+      return {
+        acked: false,
+        jsonBytes: encoded.jsonBytes,
+        imageCount: encoded.imageCount,
+        missingCount: encoded.missingCount,
+        payload: encoded.payload,
+      };
+    }
+  }
+
   async close() {
     if (this.closed) return;
     this.closed = true;
@@ -939,6 +1342,7 @@ function normalizeWidgetBody(body, pins = []) {
             : null)
       : null;
   const iconMatrix = normalizeIconMatrix(body.iconMatrix) || normalizeIconMatrix(savedPin?.iconMatrix) || null;
+  const initialSlotImages = sanitizeSlotImagesPayload(body.slotImages || savedPin?.slotImages);
   return {
     id,
     label,
@@ -951,6 +1355,7 @@ function normalizeWidgetBody(body, pins = []) {
     shape,
     start,
     iconMatrix,
+    initialSlotImages,
     actionViews: isShortCase ? false : body.actionViews !== false,
     autoOpen: body.autoOpen === true,
     pinned: source === 'panel-pin',
@@ -1010,6 +1415,9 @@ class WidgetBridgeServer {
     const defaultTexts = isHtml ? [session.spec.label, 'HTML5 互动工具'] : [];
     const incomingTexts = Array.isArray(payload?.texts) && payload.texts.length ? payload.texts : defaultTexts;
     const iconMatrix = normalizeIconMatrix(payload?.iconMatrix) || session.iconMatrix || session.spec.iconMatrix || null;
+    const sanitizedSlotImages = sanitizeSlotImagesPayload(session.slotImages);
+    const slotImagesBytes = sanitizedSlotImages ? Buffer.byteLength(JSON.stringify(sanitizedSlotImages), 'utf8') : 0;
+    const includeSlotImages = sanitizedSlotImages && Object.keys(sanitizedSlotImages.images).length > 0 && slotImagesBytes <= MAX_PIN_SLOT_IMAGES_BYTES;
     const enriched = {
       ...payload,
       id,
@@ -1020,6 +1428,7 @@ class WidgetBridgeServer {
       actionViews: session.spec.actionViews,
       texts: incomingTexts,
       ...(iconMatrix ? { iconMatrix } : {}),
+      ...(includeSlotImages ? { slotImages: sanitizedSlotImages } : {}),
       ...(isHtml
         ? (session.htmlSource ? { html: session.htmlSource } : {})
         : { regions: { ...session.mountedSrc } }),
@@ -1041,6 +1450,7 @@ class WidgetBridgeServer {
     try {
       const syncPayload = { ...enriched };
       if (isHtml) delete syncPayload.html;
+      delete syncPayload.slotImages;
       const cmd = `content call --uri content://org.agentos.agent.pinned-panels --method upsert --arg ${shellQuote(JSON.stringify(syncPayload))}`;
       await this.adb.run(['shell', cmd], { check: false, timeout: 10000 });
     } catch (err) {
@@ -1082,7 +1492,9 @@ class WidgetBridgeServer {
             pill: cur.pill,
             htmlBounds: cur.htmlBounds || null,
             iconMatrix: cur.iconMatrix || null,
+            slotImagesCount: cur.slotImages ? Object.keys(cur.slotImages.images || {}).length : 0,
             lastTimings: cur.lastTimings,
+            stage2Timings: cur.lastStage2Timings || null,
             lastError: cur.lastError,
             startedAt: cur.startedAt,
           }
@@ -1109,6 +1521,7 @@ class WidgetBridgeServer {
       turns: prev.turn,
       revision: prev.revision,
       lastTimings: prev.lastTimings,
+      stage2Timings: prev.lastStage2Timings || null,
       lastError: prev.lastError,
       endedAt: new Date().toISOString(),
     };
@@ -1146,12 +1559,39 @@ class WidgetBridgeServer {
       htmlSource: null,
       htmlBounds: null,
       iconMatrix: spec.iconMatrix || null,
+      cleanScreenPng: null,
+      screenCaptureMs: null,
+      screenCaptureTask: null,
+      slotImages: null,
+      slotImagesTurn: 0,
+      lastStage2Timings: null,
       prefetchReady: false,
       lastTimings: null,
       lastError: null,
       startedAt: new Date().toISOString(),
     };
     this.active = session;
+
+    // Capture a clean pre-overlay screen frame in parallel with host arming & Stage 1 prefetch.
+    // Never blocks POST /widget or Stage 1; silently degrades to null on timeout/error.
+    const needsScreen = !((spec.initialHtml || spec.initialRegions) && spec.source === 'panel-pin');
+    if (needsScreen) {
+      const capStart = performance.now();
+      session.screenCaptureTask = this.adb.captureScreenPng(SCREENCAP_TIMEOUT_MS)
+        .then((buf) => {
+          session.cleanScreenPng = buf;
+          session.screenCaptureMs = Math.round(performance.now() - capStart);
+          this.log(`[session ${sessionId}] clean screencap ready in ${session.screenCaptureMs}ms bytes=${buf.length}`);
+          return buf;
+        })
+        .catch((err) => {
+          session.screenCaptureMs = Math.round(performance.now() - capStart);
+          this.log(`[session ${sessionId}] clean screencap skipped (${session.screenCaptureMs}ms): ${err.message}`);
+          return null;
+        });
+    } else {
+      session.screenCaptureTask = Promise.resolve(null);
+    }
 
     let sockName;
     let lane;
@@ -1226,6 +1666,7 @@ class WidgetBridgeServer {
           turns: session.turn,
           revision: session.revision,
           lastTimings: session.lastTimings,
+          stage2Timings: session.lastStage2Timings || null,
           lastError: session.lastError,
           endedAt: new Date().toISOString(),
         };
@@ -1242,6 +1683,133 @@ class WidgetBridgeServer {
       label: spec.label,
       model: DEEPSEEK_MODEL,
     };
+  }
+
+  _dispatchStage2SlotImages(session, turn, slots, { stage1MountedPromise = Promise.resolve(), stage1MountedAtRef = null, fromPinnedCache = false } = {}) {
+    if (!Array.isArray(slots) || !slots.length) return;
+    const { lane, abort, spec } = session;
+    const task = async () => {
+      const t0 = performance.now();
+      const allIds = slots.map((s) => s.id);
+      if (fromPinnedCache) {
+        await stage1MountedPromise;
+        if (abort.signal.aborted || !lane.alive() || session.turn !== turn) return;
+        const cached = sanitizeSlotImagesPayload(spec.initialSlotImages);
+        const images = cached?.images || {};
+        const missing = allIds.filter((id) => !Object.prototype.hasOwnProperty.call(images, id));
+        const payload = sanitizeSlotImagesPayload({ images, missing });
+        if (!payload) return;
+        const pushed = await lane.pushSlotImages(0, turn, payload, 6000, abort.signal);
+        session.slotImages = payload;
+        session.slotImagesTurn = turn;
+        const totalMs = Math.round(performance.now() - t0);
+        session.lastStage2Timings = {
+          turn,
+          source: 'pinned-cache',
+          slots: allIds,
+          foundCount: Object.keys(payload.images).length,
+          missingIds: payload.missing,
+          totalMs,
+          jsonBytes: pushed?.jsonBytes || 0,
+          acked: !!pushed?.acked,
+        };
+        if (session.lastTimings && session.lastTimings.turn === turn) {
+          session.lastTimings.stage2 = session.lastStage2Timings;
+        }
+        this.log(`[session ${session.id}] stage2 turn=${turn} pinned-cache found=${Object.keys(payload.images).length} missing=${JSON.stringify(payload.missing)} totalMs=${totalMs}ms`);
+        return;
+      }
+
+      this.log(`[session ${session.id}] stage2 started turn=${turn} slots=${JSON.stringify(slots)}`);
+      const waitScreenStart = performance.now();
+      const png = await (session.screenCaptureTask || Promise.resolve(null));
+      const screenWaitMs = Math.round(performance.now() - waitScreenStart);
+      if (abort.signal.aborted || !lane.alive()) return;
+
+      let payload = { images: {}, missing: allIds };
+      let visionPrepMs = 0;
+      let visionMs = 0;
+      let cropMs = 0;
+      let imageSizes = {};
+      let visionModel = null;
+      let visionUsage = null;
+      let stage2Error = null;
+
+      if (png) {
+        try {
+          const prepStart = performance.now();
+          const visionJpeg = await prepareVisionJpeg(png);
+          visionPrepMs = Math.round(performance.now() - prepStart);
+          const vis = await callDeepSeekVisionBoxes(this.apiKey, visionJpeg, slots, abort.signal, VISION_TIMEOUT_MS);
+          visionMs = vis.visionMs;
+          visionModel = vis.model;
+          visionUsage = vis.usage;
+          const missingSet = new Set(vis.missing);
+          let images = {};
+          if (vis.found.length) {
+            const cropStart = performance.now();
+            const cropped = await cropSlotsFromPng(png, vis.found);
+            cropMs = Math.round(performance.now() - cropStart);
+            images = cropped.images || {};
+            imageSizes = cropped.sizes || {};
+            for (const mid of cropped.missing || []) missingSet.add(mid);
+          }
+          payload = { images, missing: allIds.filter((id) => missingSet.has(id) || !images[id]) };
+        } catch (err) {
+          if (err.message === 'ABORTED' || abort.signal.aborted) return;
+          stage2Error = err.message;
+          this.log(`[session ${session.id}] stage2 warn turn=${turn}: ${err.message}`);
+          payload = { images: {}, missing: allIds };
+        }
+      } else {
+        stage2Error = 'NO_CLEAN_SCREENCAP';
+      }
+
+      await stage1MountedPromise;
+      if (abort.signal.aborted || !lane.alive() || session.turn !== turn) return;
+
+      const cleanPayload = sanitizeSlotImagesPayload(payload) || { images: {}, missing: allIds };
+      const pushStart = performance.now();
+      const pushed = await lane.pushSlotImages(0, turn, cleanPayload, 6000, abort.signal);
+      const pushMs = Math.round(performance.now() - pushStart);
+      const finishedAt = performance.now();
+      const postStage1PatchMs = stage1MountedAtRef?.at != null
+        ? Math.max(0, Math.round(finishedAt - stage1MountedAtRef.at))
+        : null;
+
+      session.slotImages = cleanPayload;
+      session.slotImagesTurn = turn;
+      const timings = {
+        turn,
+        slots: allIds,
+        foundCount: Object.keys(cleanPayload.images).length,
+        missingIds: cleanPayload.missing,
+        screenCaptureMs: session.screenCaptureMs,
+        screenWaitMs,
+        visionPrepMs,
+        visionMs,
+        cropMs,
+        pushMs,
+        totalMs: Math.round(finishedAt - t0),
+        postStage1PatchMs,
+        jsonBytes: pushed?.jsonBytes || 0,
+        imageBytes: imageSizes,
+        visionModel,
+        visionTokens: visionUsage?.total_tokens ?? null,
+        acked: !!pushed?.acked,
+        ...(stage2Error ? { error: stage2Error } : {}),
+      };
+      session.lastStage2Timings = timings;
+      if (session.lastTimings && session.lastTimings.turn === turn) {
+        session.lastTimings.stage2 = timings;
+      }
+      this.log(`[session ${session.id}] stage2 turn=${turn} patched ${JSON.stringify(timings)}`);
+    };
+    void task().catch((err) => {
+      if (err?.message !== 'ABORTED') {
+        this.log(`[session ${session.id}] stage2 unexpected err: ${err.message}`);
+      }
+    });
   }
 
   async _runHtmlSessionLoop(session) {
@@ -1268,27 +1836,40 @@ class WidgetBridgeServer {
     })();
     void watchPinEvents;
 
+    let resolveHtmlMounted;
+    const htmlMountedPromise = new Promise((resolve) => { resolveHtmlMounted = resolve; });
+    const htmlMountedAtRef = { at: null };
+
     // Eager Prefetch: generate the single-file offline HTML5 app right away on /widget arrival.
-    const prefetch = { html: null, timings: null, error: null, done: false };
+    const prefetch = { html: null, slots: [], timings: null, error: null, done: false };
     const startHtmlPrefetch = async () => {
       const t0 = performance.now();
       if (spec.initialHtml) {
         const iconFromHtml = extractHtmlIcon(spec.initialHtml);
         if (iconFromHtml && !session.iconMatrix) session.iconMatrix = iconFromHtml;
         const html = extractAndValidateHtml(spec.initialHtml);
+        const slots = extractHtmlSlots(html);
         const totalMs = Math.round(performance.now() - t0);
         messages.push({ role: 'user', content: buildHtmlTurnPrompt(1, null, spec) });
         messages.push({ role: 'assistant', content: html });
         prefetch.html = html;
+        prefetch.slots = slots;
         prefetch.iconMatrix = session.iconMatrix || null;
         prefetch.timings = {
           turn: 1, engine: 'html', ttftMs: 0, streamMs: 0, totalMs,
           bytes: Buffer.byteLength(html, 'utf8'), model: 'pinned-cache', attempt: 1, prefetched: true,
-          hasIcon: !!session.iconMatrix,
+          hasIcon: !!session.iconMatrix, slotCount: slots.length,
         };
         session.htmlSource = html;
         session.prefetchReady = true;
-        this.log(`[session ${session.id}] html turn=1 pinned-cache ready in ${totalMs}ms bytes=${prefetch.timings.bytes} icon=${!!session.iconMatrix}`);
+        this.log(`[session ${session.id}] html turn=1 pinned-cache ready in ${totalMs}ms bytes=${prefetch.timings.bytes} icon=${!!session.iconMatrix} slots=${slots.length}`);
+        if (slots.length) {
+          this._dispatchStage2SlotImages(session, 1, slots, {
+            stage1MountedPromise: htmlMountedPromise,
+            stage1MountedAtRef: htmlMountedAtRef,
+            fromPinnedCache: true,
+          });
+        }
         return;
       }
 
@@ -1300,18 +1881,27 @@ class WidgetBridgeServer {
           const iconMatrix = extractHtmlIcon(gen.text);
           if (iconMatrix) session.iconMatrix = iconMatrix;
           const html = extractAndValidateHtml(gen.text);
+          const slots = extractHtmlSlots(html);
           const totalMs = Math.round(performance.now() - t0);
           messages.push({ role: 'assistant', content: html });
           prefetch.html = html;
+          prefetch.slots = slots;
           prefetch.iconMatrix = session.iconMatrix || null;
           prefetch.timings = {
             turn: 1, engine: 'html', ttftMs: gen.ttftMs, streamMs: gen.streamMs, totalMs,
             bytes: Buffer.byteLength(html, 'utf8'), model: gen.reportedModel || DEEPSEEK_MODEL,
-            attempt: attempt + 1, prefetched: true, hasIcon: !!session.iconMatrix,
+            attempt: attempt + 1, prefetched: true, hasIcon: !!session.iconMatrix, slotCount: slots.length,
           };
           session.htmlSource = html;
           session.prefetchReady = true;
-          this.log(`[session ${session.id}] html eager prefetch ready in ${totalMs}ms ttft=${gen.ttftMs}ms bytes=${prefetch.timings.bytes} icon=${session.iconMatrix || 'none'}`);
+          this.log(`[session ${session.id}] html eager prefetch ready in ${totalMs}ms ttft=${gen.ttftMs}ms bytes=${prefetch.timings.bytes} icon=${session.iconMatrix || 'none'} slots=${slots.length}`);
+          if (slots.length) {
+            this._dispatchStage2SlotImages(session, 1, slots, {
+              stage1MountedPromise: htmlMountedPromise,
+              stage1MountedAtRef: htmlMountedAtRef,
+              fromPinnedCache: false,
+            });
+          }
           return;
         } catch (err) {
           this.log(`[session ${session.id}] html prefetch repair attempt=${attempt + 1} err=${err.message}`);
@@ -1345,7 +1935,9 @@ class WidgetBridgeServer {
     session.htmlBounds = mounted.bounds;
     session.lastTimings = { ...prefetch.timings, tapToRenderMs: Math.round(performance.now() - tapAt) };
     session.state = 'ready';
-    this.log(`[session ${session.id}] html turn=1 ready tapToRenderMs=${session.lastTimings.tapToRenderMs} bounds=(${mounted.bounds.x},${mounted.bounds.bodyY},${mounted.bounds.w}x${mounted.bounds.bodyH})`);
+    htmlMountedAtRef.at = performance.now();
+    resolveHtmlMounted();
+    this.log(`[session ${session.id}] html turn=1 ready tapToRenderMs=${session.lastTimings.tapToRenderMs} slots=${prefetch.slots.length} bounds=(${mounted.bounds.x},${mounted.bounds.bodyY},${mounted.bounds.w}x${mounted.bounds.bodyH})`);
 
     let cursor = 0;
     while (lane.alive() && !abort.signal.aborted) {
@@ -1371,6 +1963,7 @@ class WidgetBridgeServer {
             lane.pushIcon(0, nextIcon);
           }
           const html = extractAndValidateHtml(gen.text);
+          const slots = extractHtmlSlots(html);
           const nextMount = await lane.pushHtml(0, nextTurn, html, 15000, abort.signal);
           session.revision += 1;
           session.htmlSource = html;
@@ -1379,10 +1972,17 @@ class WidgetBridgeServer {
           session.lastTimings = {
             turn: nextTurn, engine: 'html', ttftMs: gen.ttftMs, streamMs: gen.streamMs,
             totalMs: Math.round(performance.now() - t0), bytes: Buffer.byteLength(html, 'utf8'),
-            model: gen.reportedModel || DEEPSEEK_MODEL, attempt: attempt + 1,
+            model: gen.reportedModel || DEEPSEEK_MODEL, attempt: attempt + 1, slotCount: slots.length,
           };
           session.state = 'ready';
           this.log(`[session ${session.id}] html turn=${nextTurn} ready timings=${JSON.stringify(session.lastTimings)}`);
+          if (slots.length) {
+            this._dispatchStage2SlotImages(session, nextTurn, slots, {
+              stage1MountedPromise: Promise.resolve(),
+              stage1MountedAtRef: { at: performance.now() },
+              fromPinnedCache: false,
+            });
+          }
           break;
         } catch (err) {
           this.log(`[session ${session.id}] html next repair attempt=${attempt + 1} err=${err.message}`);
@@ -1468,6 +2068,10 @@ class WidgetBridgeServer {
       });
     });
 
+    let resolveRnMounted;
+    const rnMountedPromise = new Promise((resolve) => { resolveRnMounted = resolve; });
+    const rnMountedAtRef = { at: null };
+
     const startTurn1Prefetch = async () => {
       const turnStart = performance.now();
       let firstRegionMs = null;
@@ -1484,13 +2088,21 @@ class WidgetBridgeServer {
           }
           if (Object.keys(validMod).length > 0) {
             session.startValue = effectiveStart;
+            const slots = extractRnSlots(validSrc);
             const totalMs = Math.round(performance.now() - turnStart);
             const cleaned = Object.entries(validSrc).map(([k, v]) => `${k}: ${v}`).join('\n');
-            const timings = { turn: 1, ttftMs: 0, firstRegionMs: totalMs, totalMs, streamMs: 0, model: 'pinned-cache', regions: Object.keys(validSrc), attempt: 1, prefetched: true };
+            const timings = { turn: 1, ttftMs: 0, firstRegionMs: totalMs, totalMs, streamMs: 0, model: 'pinned-cache', regions: Object.keys(validSrc), attempt: 1, prefetched: true, slotCount: slots.length };
             messages.push({ role: 'user', content: buildTurnUserPrompt(1, null, {}, historyLabels, spec) });
-            prefetch.finalData = { srcMap: validSrc, modMap: validMod, startValue: effectiveStart, cleaned, timings };
+            prefetch.finalData = { srcMap: validSrc, modMap: validMod, startValue: effectiveStart, cleaned, timings, slots };
             session.prefetchReady = true;
-            this.log(`[session ${session.id}] turn=1 pinned-cache ready in ${totalMs}ms regions=${JSON.stringify(Object.keys(validSrc))}`);
+            this.log(`[session ${session.id}] turn=1 pinned-cache ready in ${totalMs}ms regions=${JSON.stringify(Object.keys(validSrc))} slots=${slots.length}`);
+            if (slots.length) {
+              this._dispatchStage2SlotImages(session, 1, slots, {
+                stage1MountedPromise: rnMountedPromise,
+                stage1MountedAtRef: rnMountedAtRef,
+                fromPinnedCache: true,
+              });
+            }
             pushQueue({ kind: 'final', ...prefetch.finalData });
             return;
           }
@@ -1563,6 +2175,7 @@ class WidgetBridgeServer {
           }
           const allSrc = { ...sentSrc, ...compiled.finalSrc };
           const allMod = { ...sentMod, ...compiled.finalMod };
+          const slots = extractRnSlots(allSrc);
           const totalMs = Math.round(performance.now() - turnStart);
           const timings = {
             turn: 1,
@@ -1575,6 +2188,7 @@ class WidgetBridgeServer {
             attempt: attempt + 1,
             prefetched: true,
             hasIcon: !!session.iconMatrix,
+            slotCount: slots.length,
           };
           prefetch.finalData = {
             srcMap: compiled.finalSrc,
@@ -1584,9 +2198,17 @@ class WidgetBridgeServer {
             startValue: compiled.start,
             cleaned: compiled.cleaned,
             timings,
+            slots,
           };
           session.prefetchReady = true;
-          this.log(`[session ${session.id}] eager prefetch ready in ${totalMs}ms regions=${JSON.stringify(Object.keys(allSrc))}`);
+          this.log(`[session ${session.id}] eager prefetch ready in ${totalMs}ms regions=${JSON.stringify(Object.keys(allSrc))} slots=${slots.length}`);
+          if (slots.length) {
+            this._dispatchStage2SlotImages(session, 1, slots, {
+              stage1MountedPromise: rnMountedPromise,
+              stage1MountedAtRef: rnMountedAtRef,
+              fromPinnedCache: false,
+            });
+          }
           pushQueue({ kind: 'final', ...prefetch.finalData });
           return;
         } catch (err) {
@@ -1631,7 +2253,9 @@ class WidgetBridgeServer {
       messages.push({ role: 'assistant', content: fd.cleaned });
       session.lastTimings = { ...fd.timings, tapToRenderMs: Math.round(performance.now() - tapAt) };
       session.state = 'ready';
-      this.log(`[session ${session.id}] turn=1 INSTANT-MOUNT tapToRenderMs=${session.lastTimings.tapToRenderMs} icon=${session.iconMatrix || 'none'}`);
+      rnMountedAtRef.at = performance.now();
+      resolveRnMounted();
+      this.log(`[session ${session.id}] turn=1 INSTANT-MOUNT tapToRenderMs=${session.lastTimings.tapToRenderMs} icon=${session.iconMatrix || 'none'} slots=${fd.slots?.length || 0}`);
     } else {
       lane.modelStarted(0, 1);
       syncIcon();
@@ -1668,7 +2292,9 @@ class WidgetBridgeServer {
           messages.push({ role: 'assistant', content: item.cleaned });
           session.lastTimings = { ...item.timings, tapToRenderMs: Math.round(performance.now() - tapAt) };
           session.state = 'ready';
-          this.log(`[session ${session.id}] turn=1 ready tapToRenderMs=${session.lastTimings.tapToRenderMs}`);
+          rnMountedAtRef.at = performance.now();
+          resolveRnMounted();
+          this.log(`[session ${session.id}] turn=1 ready tapToRenderMs=${session.lastTimings.tapToRenderMs} slots=${item.slots?.length || 0}`);
           break;
         }
       }
@@ -1753,6 +2379,7 @@ class WidgetBridgeServer {
           }
           await pushRegions(nextTurn, false, fSrc, fMod);
           messages.push({ role: 'assistant', content: compiled.cleaned });
+          const slots = extractRnSlots(compiled.finalSrc);
           const totalMs = Math.round(performance.now() - turnStart);
           session.lastTimings = {
             turn: nextTurn,
@@ -1763,9 +2390,17 @@ class WidgetBridgeServer {
             model: gen.reportedModel || DEEPSEEK_MODEL,
             regions: Object.keys({ ...sentSrc, ...compiled.finalSrc }),
             attempt: attempt + 1,
+            slotCount: slots.length,
           };
           session.state = 'ready';
           this.log(`[session ${session.id}] turn=${nextTurn} ready timings=${JSON.stringify(session.lastTimings)}`);
+          if (slots.length) {
+            this._dispatchStage2SlotImages(session, nextTurn, slots, {
+              stage1MountedPromise: Promise.resolve(),
+              stage1MountedAtRef: { at: performance.now() },
+              fromPinnedCache: false,
+            });
+          }
           return;
         } catch (err) {
           this.log(`[session ${session.id}] repair attempt=${attempt + 1} err=${err.message}`);
@@ -1820,6 +2455,7 @@ class WidgetBridgeServer {
       const gen = await streamDeepSeekChat(this.apiKey, messages, null, null, 4096);
       const iconMatrix = extractHtmlIcon(gen.text);
       const html = extractAndValidateHtml(gen.text);
+      const slots = extractHtmlSlots(html);
       const totalMs = Math.round(performance.now() - t0);
       return {
         ok: true,
@@ -1830,6 +2466,7 @@ class WidgetBridgeServer {
         totalMs,
         bytes: Buffer.byteLength(html, 'utf8'),
         iconMatrix,
+        slots,
       };
     }
     await this.compiler.ensureStarted();
@@ -1840,6 +2477,7 @@ class WidgetBridgeServer {
     const t0 = performance.now();
     const gen = await streamDeepSeekChat(this.apiKey, messages, null, null, 1200);
     const compiled = await compileValidatedRegions(gen.text, 1, {}, spec.start, this.compiler, false);
+    const slots = extractRnSlots(compiled.finalSrc);
     const totalMs = Math.round(performance.now() - t0);
     return {
       ok: true,
@@ -1850,6 +2488,7 @@ class WidgetBridgeServer {
       totalMs,
       start: compiled.start,
       iconMatrix: compiled.iconMatrix || null,
+      slots,
       regions: Object.keys(compiled.finalMod),
       bytes: Object.fromEntries(Object.entries(compiled.finalMod).map(([k, b]) => [k, b.length])),
     };
@@ -1940,6 +2579,13 @@ export {
   normalizeIconMatrix,
   extractAndStripRnIcon,
   extractHtmlIcon,
+  extractRnSlots,
+  extractHtmlSlots,
+  clampSlotBox,
+  sanitizeSlotImagesPayload,
+  encodeSlotImagesFrame,
+  cropSlotsFromPng,
+  prepareVisionJpeg,
 };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

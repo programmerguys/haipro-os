@@ -8,11 +8,97 @@ import {createControls} from './controls';
 import {createReadouts} from './readouts';
 import {createPanelKit,TAKU,fontFor} from './panel-kit';
 import catalog from './components.json';
-import {AppRegistry,NativeModules,View,Text,Pressable,ScrollView,TextInput,ActivityIndicator,AccessibilityInfo,Animated,Easing,DeviceEventEmitter} from 'react-native';
+import {AppRegistry,NativeModules,View,Text,Image,Pressable,ScrollView,TextInput,ActivityIndicator,AccessibilityInfo,Animated,Easing,DeviceEventEmitter} from 'react-native';
 
 const store=NativeModules.StageStore;
 let progress=null;
+let hostMotion=false;
 const views=new Map();
+let slotImageState={};
+const slotImageListeners=new Set();
+function subscribeSlotImages(fn){
+  slotImageListeners.add(fn);
+  return ()=>slotImageListeners.delete(fn);
+}
+function getSlotImagesSnapshot(){return slotImageState;}
+function applySlotImagesPayload(raw){
+  let p=raw;
+  if(typeof raw==='string'){try{p=JSON.parse(raw);}catch{return;}}
+  if(!p||typeof p!=='object')return;
+  const i=Number.isInteger(p.slot)?p.slot:selected;
+  if(i<0||i>3)return;
+  const turn=Number.isInteger(p.turn)&&p.turn>0?p.turn:0;
+  const prev=slotImageState[i];
+  if(turn>0&&prev&&prev.turn>turn)return;
+  const reset=turn>0&&prev&&turn>prev.turn;
+  const images=reset?{}:{...(prev?.images||{})};
+  const missing=reset?{}:{...(prev?.missing||{})};
+  if(p.images&&typeof p.images==='object'){
+    for(const [k,uri] of Object.entries(p.images)){
+      if(typeof uri==='string'&&/^data:image\/(?:jpeg|jpg|png|webp);base64,/.test(uri)){
+        images[k]=uri;
+        delete missing[k];
+      }
+    }
+  }
+  if(Array.isArray(p.missing)){
+    for(const k of p.missing){
+      if(typeof k==='string'&&!images[k])missing[k]=true;
+    }
+  }
+  slotImageState={...slotImageState,[i]:{turn:turn||prev?.turn||0,images,missing}};
+  for(const fn of slotImageListeners)fn();
+}
+globalThis.__liveFloatPatchImages=applySlotImagesPayload;
+function seedSlotImages(i){
+  if(i<0||!store.slotImages)return;
+  try{
+    const raw=store.slotImages(i);
+    if(raw)applySlotImagesPayload(raw);
+  }catch{}
+}
+function SlotImage({id,query,width=64,height=64,radius=12,resizeMode='cover',style}){
+  const slot=React.useContext(Slot);
+  const all=React.useSyncExternalStore(subscribeSlotImages,getSlotImagesSnapshot);
+  const entry=slot>=0?all[slot]:null;
+  const uri=id?entry?.images?.[id]:null;
+  const isMissing=!!(id&&entry?.missing?.[id]);
+  const [failed,setFailed]=React.useState(false);
+  const [pulse]=React.useState(()=>new Animated.Value(0.55));
+  const [fade]=React.useState(()=>new Animated.Value(0));
+  const safeW=Number.isFinite(Number(width))&&Number(width)>0?Math.min(320,Number(width)):64;
+  const safeH=Number.isFinite(Number(height))&&Number(height)>0?Math.min(320,Number(height)):64;
+  const safeRadius=Number.isFinite(Number(radius))&&Number(radius)>=0?Number(radius):12;
+  React.useEffect(()=>{
+    setFailed(false);
+  },[uri]);
+  React.useEffect(()=>{
+    if(uri||isMissing||failed||!hostMotion){pulse.setValue(0.72);return;}
+    const loop=Animated.loop(Animated.sequence([
+      Animated.timing(pulse,{toValue:1,duration:650,useNativeDriver:true,isInteraction:false}),
+      Animated.timing(pulse,{toValue:0.48,duration:650,useNativeDriver:true,isInteraction:false}),
+    ]));
+    loop.start();
+    return ()=>loop.stop();
+  },[uri,isMissing,failed,pulse]);
+  React.useEffect(()=>{
+    if(!uri||failed)return;
+    if(!hostMotion){fade.setValue(1);return;}
+    fade.setValue(0);
+    const anim=Animated.timing(fade,{toValue:1,duration:220,easing:Easing.out(Easing.quad),useNativeDriver:true,isInteraction:false});
+    anim.start();
+    return ()=>anim.stop();
+  },[uri,failed,fade]);
+  if(!id||isMissing||failed)return null;
+  return <View accessible={!!query} accessibilityLabel={query||id} style={[{
+    width:safeW,height:safeH,borderRadius:safeRadius,overflow:'hidden',backgroundColor:TAKU.fillInset,flexShrink:0,
+  },style]}>
+    {uri?<Animated.View style={{width:'100%',height:'100%',opacity:fade}}>
+      <Image source={{uri}} resizeMode={resizeMode} onError={()=>setFailed(true)}
+        style={{width:'100%',height:'100%'}}/>
+    </Animated.View>:<Animated.View style={{width:'100%',height:'100%',backgroundColor:TAKU.fillControl,opacity:pulse}}/>}
+  </View>;
+}
 let selected=0;
 let latestItems=[];
 const Slot=React.createContext(0);
@@ -311,7 +397,7 @@ function Scrub({label,value,onChange,min=0,max=1,step,style,children}) {
 }
 const Plot=createPlot({Text:Label,Frame:observed(View,'plot')});
 const Candles=createCandles({Frame:observed(View,'candles')});
-const components={Next,Scrub,Plot,Candles,...controls,...readouts,...createPanelKit(observedNodes),...createDiscovery(observedNodes),
+const components={Next,Scrub,Plot,Candles,SlotImage,...controls,...readouts,...createPanelKit(observedNodes),...createDiscovery(observedNodes),
   ...createTools(observedNodes,controls,readouts)};
 for (const name of Object.keys(catalog)) {
   if(!components[name])throw new Error('Missing floating component: '+name);
@@ -611,6 +697,7 @@ function RegionalCard({part,shown,turnValue,failed,samples,interactiveTurns,star
 }
 
 globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns=false,actionViews=false)=>{
+  slotImageState={};
   // This registry stores code & progress only; every tool owns its own hooks.
   let current={revision:0,parts:labels.map(()=>null),slots:labels.map(()=>emptyStatus)};
   const snapshot=()=>current;
@@ -753,7 +840,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
     },[slot,pinnedSlots,iconSlots]);
     React.useLayoutEffect(()=>{
       let alive=true;
-      const update=value=>{if(alive)setMotion(!value)};
+      const update=value=>{hostMotion=!value;if(alive)setMotion(!value)};
       AccessibilityInfo.isReduceMotionEnabled().then(update,()=>{});
       const subscription=AccessibilityInfo.addEventListener('reduceMotionChanged',update);
       return ()=>{alive=false;subscription.remove()};
@@ -784,15 +871,17 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
           setIconSlots(prev=>prev[i]===mat?prev:{...prev,[i]:mat});
         }
       });
+      const slotImgSub=DeviceEventEmitter?.addListener('LiveFloatSlotImages',applySlotImagesPayload);
       const timer=setInterval(()=>{
         const next=store.selected();
         if(next!==slot)switchTo(next);
       },events?200:32);
-      return ()=>{events?.remove();if(first)first.remove();iconSub?.remove();clearInterval(timer)};
+      return ()=>{events?.remove();if(first)first.remove();iconSub?.remove();slotImgSub?.remove();clearInterval(timer)};
 
     },[slot]);
     React.useLayoutEffect(()=>{
       if(slot<0)return;
+      seedSlotImages(slot);
       try{
         const meta=JSON.parse(store.meta?.()||'{}');
         if(meta.iconMatrix&&parseIconRows(meta.iconMatrix)){

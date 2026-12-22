@@ -19,5 +19,6 @@
   "RangeMeter": {"props": {"value": "number", "min?": "number", "max?": "number", "label?": "string", "status?": "string", "note?": "string", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'"}, "hint": "Taku 刻度条仪表，展示区间定位与当前状态"},
   "SegmentBar": {"props": {"segments": "{label?:string, value:number, color?:string}[]", "height?": "number", "legend?": "boolean"}, "hint": "Taku 分段比例条与圆点图例，展示占比拆分"},
   "StatusTag": {"props": {"label": "string", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'|'solid'"}, "hint": "Taku 轻量状态标签"},
-  "InfoRow": {"props": {"label": "string", "value": "string|number", "detail?": "string", "highlight?": "boolean", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'", "divider?": "boolean"}, "hint": "Taku 紧凑明细行，highlight=true 为 24% 绿底推荐态"}
+  "InfoRow": {"props": {"label": "string", "value": "string|number", "detail?": "string", "highlight?": "boolean", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'", "divider?": "boolean"}, "hint": "Taku 紧凑明细行，highlight=true 为 24% 绿底推荐态"},
+  "SlotImage": {"props": {"id": "string", "query": "string", "width?": "number", "height?": "number", "radius?": "number", "resizeMode?": "'cover'|'contain'|'stretch'|'center'"}, "hint": "可选两阶段语义图槽（最多 4 个），仅在需要展示屏幕实物裁图时使用"}
 }

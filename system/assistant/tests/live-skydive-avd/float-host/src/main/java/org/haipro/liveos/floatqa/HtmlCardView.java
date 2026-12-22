@@ -43,6 +43,79 @@ final class HtmlCardView extends FrameLayout {
     }
 
     private static final String BASE_URL = "https://livefloat.local/";
+    private static final String SLOT_PATCH_HEAD =
+        "<style id=\"__lf_slot_css\">" +
+        "[data-slot]:not([data-slot-state=\"ready\"]):not([data-slot-state=\"missing\"]){" +
+        "background:rgba(0,0,0,0.06);animation:__lfSlotPulse 1.15s ease-in-out infinite;}" +
+        "img[data-slot]:not([data-slot-state=\"ready\"]):not([data-slot-state=\"missing\"]){" +
+        "content:url(\"data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7\");" +
+        "object-fit:cover;color:transparent;}" +
+        "[data-slot][data-slot-state=\"ready\"]{animation:none;background:transparent;}" +
+        "img[data-slot][data-slot-state=\"missing\"]{animation:none;display:none !important;}" +
+        "[data-slot][data-slot-state=\"missing\"]:empty{animation:none;display:none !important;}" +
+        "@keyframes __lfSlotPulse{0%,100%{opacity:0.5}50%{opacity:0.95}}" +
+        "</style>" +
+        "<script id=\"__lf_slot_js\">" +
+        "(function(){" +
+        "if(window.__liveFloatPatchImages)return;" +
+        "window.__liveFloatSlotImages=window.__liveFloatSlotImages||{};" +
+        "function esc(s){return (window.CSS&&CSS.escape)?CSS.escape(s):String(s).replace(/[\"\\\\]/g,'\\\\$&');}" +
+        "function reportHeight(){try{var b=document.body,d=document.documentElement;" +
+        "var h=Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0);" +
+        "if(h>0&&window.LiveFloat&&window.LiveFloat.ready)window.LiveFloat.ready(Math.ceil(h));}catch(e){}}" +
+        "window.__liveFloatPatchImages=function(raw){try{" +
+        "var p=typeof raw==='string'?JSON.parse(raw):raw;if(!p)return;" +
+        "var imgs=p.images||{};var miss=Array.isArray(p.missing)?p.missing:[];" +
+        "Object.keys(imgs).forEach(function(id){" +
+        "var uri=imgs[id];if(typeof uri!=='string'||uri.indexOf('data:image/')!==0)return;" +
+        "window.__liveFloatSlotImages[id]=uri;" +
+        "var nodes=document.querySelectorAll('[data-slot=\"'+esc(id)+'\"]');" +
+        "nodes.forEach(function(el){" +
+        "if(el.tagName==='IMG'){" +
+        "el.style.transition='opacity 220ms ease-out';" +
+        "el.style.opacity='0';" +
+        "el.onerror=function(){el.setAttribute('data-slot-state','missing');reportHeight();};" +
+        "el.onload=function(){requestAnimationFrame(function(){el.style.opacity='1';});};" +
+        "el.src=uri;el.setAttribute('data-slot-state','ready');" +
+        "if(el.complete&&el.naturalWidth>0){requestAnimationFrame(function(){el.style.opacity='1';});}" +
+        "}else{" +
+        "el.style.backgroundImage='url(\"'+uri+'\")';" +
+        "el.style.backgroundSize='cover';el.style.backgroundPosition='center';" +
+        "el.style.backgroundRepeat='no-repeat';" +
+        "el.setAttribute('data-slot-state','ready');" +
+        "}" +
+        "});" +
+        "});" +
+        "miss.forEach(function(id){" +
+        "if(window.__liveFloatSlotImages[id])return;" +
+        "var nodes=document.querySelectorAll('[data-slot=\"'+esc(id)+'\"]');" +
+        "nodes.forEach(function(el){" +
+        "if(el.getAttribute('data-slot-state')!=='ready')el.setAttribute('data-slot-state','missing');" +
+        "});" +
+        "});" +
+        "requestAnimationFrame(reportHeight);setTimeout(reportHeight,260);" +
+        "}catch(e){}};" +
+        "var __lfMo=null;" +
+        "function __lfHydrateNew(){if(!window.__liveFloatSlotImages)return;" +
+        "var miss=window.__liveFloatSlotMissing||{};" +
+        "var imgs=window.__liveFloatSlotImages;" +
+        "if(Object.keys(imgs).length||Object.keys(miss).length){" +
+        "document.querySelectorAll('[data-slot]:not([data-slot-state])').forEach(function(el){" +
+        "var id=el.getAttribute('data-slot');if(!id)return;" +
+        "if(imgs[id]){var o={};o[id]=imgs[id];window.__liveFloatPatchImages({images:o,missing:[]});}" +
+        "else if(miss[id]){el.setAttribute('data-slot-state','missing');}" +
+        "});}}" +
+        "var __origPatch=window.__liveFloatPatchImages;" +
+        "window.__liveFloatSlotMissing=window.__liveFloatSlotMissing||{};" +
+        "window.__liveFloatPatchImages=function(raw){try{" +
+        "var p=typeof raw==='string'?JSON.parse(raw):raw;" +
+        "if(p&&Array.isArray(p.missing)){p.missing.forEach(function(k){if(!window.__liveFloatSlotImages[k])window.__liveFloatSlotMissing[k]=true;});}" +
+        "}catch(e){}__origPatch(raw);" +
+        "if(!__lfMo&&window.MutationObserver&&document.body){" +
+        "__lfMo=new MutationObserver(function(){__lfHydrateNew();});" +
+        "__lfMo.observe(document.body,{childList:true,subtree:true});}" +
+        "};" +
+        "})();</script>";
     private static final int INK = 0xff1b1b1b;
     private static final int BRAND = 0xffff5a1f;
     private static final int FILL_INSET = 0x0f000000;
@@ -64,6 +137,9 @@ final class HtmlCardView extends FrameLayout {
     private int currentTurn;
     private String currentSha = "";
     private boolean hasLoaded;
+    private boolean pageFinished;
+    private String pendingSlotImagesJson;
+    private int pendingSlotImagesTurn;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     HtmlCardView(Context context, String title, boolean initialPinned, String initialIconMatrix, Listener listener) {
@@ -200,11 +276,15 @@ final class HtmlCardView extends FrameLayout {
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (destroyed || !hasLoaded) return;
+                pageFinished = true;
                 setLoading(false);
                 placeholder.setVisibility(View.GONE);
                 webView.setAlpha(1f);
                 final int finishedTurn = currentTurn;
                 final String finishedSha = currentSha;
+                if (pendingSlotImagesJson != null && pendingSlotImagesTurn == finishedTurn) {
+                    applySlotImages(pendingSlotImagesJson);
+                }
                 view.evaluateJavascript(
                     "(function(){var b=document.body,d=document.documentElement;" +
                     "var h=Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0);" +
@@ -266,10 +346,32 @@ final class HtmlCardView extends FrameLayout {
     void loadHtml(String rawHtml, int turn, String sha256) {
         if (destroyed || rawHtml == null) return;
         hasLoaded = true;
+        pageFinished = false;
         currentTurn = turn;
         currentSha = sha256 == null ? "" : sha256;
+        if (pendingSlotImagesTurn != turn) {
+            pendingSlotImagesJson = null;
+        }
         String html = ensureHtmlHead(rawHtml);
         webView.loadDataWithBaseURL(BASE_URL, html, "text/html", "utf-8", null);
+    }
+
+    void patchSlotImages(String json, int turn) {
+        if (destroyed || json == null || json.isEmpty()) return;
+        pendingSlotImagesJson = json;
+        pendingSlotImagesTurn = turn;
+        if (pageFinished && currentTurn == turn) {
+            applySlotImages(json);
+        }
+    }
+
+    private void applySlotImages(String json) {
+        if (destroyed || json == null) return;
+        webView.evaluateJavascript(
+            "window.__liveFloatPatchImages&&window.__liveFloatPatchImages(JSON.parse(" +
+                org.json.JSONObject.quote(json) + "));",
+            null
+        );
     }
 
     void showError(String message) {
@@ -313,10 +415,20 @@ final class HtmlCardView extends FrameLayout {
         if (!lower.contains("<meta charset")) {
             inject += "<meta charset=\"utf-8\">";
         }
+        if (!html.contains("__liveFloatPatchImages")) {
+            inject += SLOT_PATCH_HEAD;
+        }
         if (inject.isEmpty()) return html;
         int headEnd = lower.indexOf("</head>");
         if (headEnd >= 0) {
             return html.substring(0, headEnd) + inject + html.substring(headEnd);
+        }
+        int htmlOpen = lower.indexOf("<html");
+        if (htmlOpen >= 0) {
+            int gt = html.indexOf('>', htmlOpen);
+            if (gt >= 0) {
+                return html.substring(0, gt + 1) + "<head>" + inject + "</head>" + html.substring(gt + 1);
+            }
         }
         return "<!DOCTYPE html><html><head>" + inject +
                 "<style>html,body{background:transparent;margin:0;padding:0;}</style></head><body>" +

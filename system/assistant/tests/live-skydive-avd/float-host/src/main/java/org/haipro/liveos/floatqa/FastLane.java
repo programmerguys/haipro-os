@@ -28,11 +28,13 @@ import org.json.JSONObject;
  * -1, slot, turn (three int32be values) notifies JS of first model content.
  * -2, slot, turn, htmlLen (four int32be values), SHA-256 bytes, UTF-8 HTML loads HTML5 WebView. Events: JSONL.
  * -3, slot, iconLen (three int32be values), UTF-8 normalized 8x8 iconMatrix updates the card header badge.
+ * -4, slot, turn, jsonLen (four int32be values), UTF-8 JSON {"images":{id:dataUri},"missing":[id]} patches Stage 2 slot images.
  */
 final class FastLane implements Closeable {
     private static final int MAX_SPLIT = 256 * 1024;
     private static final int MAX_HTML = 512 * 1024;
     private static final int MAX_ICON = 256;
+    private static final int MAX_SLOT_IMAGES = 512 * 1024;
     private static final Pattern ENTRY = Pattern.compile(
         "^\\s*;globalThis\\.__liveFloat(?:Mount\\(([0-3]),function\\(React,require,exports\\)\\{|Fail\\(([0-3])\\);)");
     private final FloatApp app;
@@ -155,6 +157,28 @@ final class FastLane implements Closeable {
                 if (normalized != null) {
                     owner.fastIcon(this, slot, normalized);
                 }
+                continue;
+            }
+            if (length == -4) {
+                int slot = stream.readInt();
+                int turn = stream.readInt();
+                int jsonLen = stream.readInt();
+                if (slot < 0 || slot > 3 || turn < 1 || turn > 1_000_000 ||
+                    jsonLen < 1 || jsonLen > MAX_SLOT_IMAGES) {
+                    throw new IOException("SLOT_IMAGES_FRAME");
+                }
+                byte[] jsonBytes = new byte[jsonLen];
+                stream.readFully(jsonBytes);
+                String stamp = time();
+                String rawJson = new String(jsonBytes, StandardCharsets.UTF_8);
+                String[] sanitized = FloatService.sanitizeSlotImages(rawJson);
+                if (sanitized == null) {
+                    send("slot_images_rejected", stamp + ",\"slot\":" + slot + ",\"turn\":" + turn);
+                    continue;
+                }
+                send("slot_images", stamp + ",\"slot\":" + slot + ",\"turn\":" + turn +
+                    ",\"images\":" + sanitized[1] + ",\"missing\":" + sanitized[2]);
+                owner.fastSlotImages(this, slot, turn, sanitized[0]);
                 continue;
             }
             if (length < 0 || length > MAX_SPLIT) throw new IOException("SIZE");

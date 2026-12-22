@@ -97,6 +97,14 @@ public final class FloatService extends Service {
     private int pendingHtmlSlot = -1;
     private int pendingHtmlTurn;
     private String pendingHtmlSha = "";
+    private final String[] slotImagesJson = new String[4];
+    private final int[] slotImagesTurn = new int[4];
+    private static final java.util.regex.Pattern SLOT_ID_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,32}$");
+    private static final java.util.regex.Pattern DATA_IMAGE_PATTERN =
+            java.util.regex.Pattern.compile("^data:image/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$");
+    private static final int MAX_SLOT_IMAGE_URI_LEN = 256 * 1024;
+    private static final int MAX_SLOT_IMAGE_ENTRIES = 8;
     private long opened;
     private TaskInterface<Boolean> splitLoad;
     private String lastPhase = "";
@@ -257,6 +265,8 @@ public final class FloatService extends Service {
             JSONArray items = multiple ? spec.getJSONArray("widgets") : new JSONArray().put(spec);
             if (items.length() < 1 || items.length() > 4) throw new JSONException("COUNT");
             widgetMeta.clear();
+            java.util.Arrays.fill(slotImagesJson, null);
+            java.util.Arrays.fill(slotImagesTurn, 0);
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.getJSONObject(i);
                 TriggerButton candidate = new TriggerButton(display, item, multiple);
@@ -553,6 +563,10 @@ public final class FloatService extends Service {
             htmlTurn = turn;
             htmlSha = sha;
             htmlCard.loadHtml(html, turn, sha);
+            if (index >= 0 && index < slotImagesJson.length &&
+                    slotImagesJson[index] != null && slotImagesTurn[index] == turn) {
+                htmlCard.patchSlotImages(slotImagesJson[index], turn);
+            }
         }
     }
 
@@ -624,6 +638,10 @@ public final class FloatService extends Service {
                 htmlTurn = turn;
                 htmlSha = sha;
                 htmlCard.loadHtml(html, turn, sha);
+                if (slot >= 0 && slot < slotImagesJson.length &&
+                        slotImagesJson[slot] != null && slotImagesTurn[slot] == turn) {
+                    htmlCard.patchSlotImages(slotImagesJson[slot], turn);
+                }
             } else {
                 pendingHtml = html;
                 pendingHtmlSlot = slot;
@@ -674,6 +692,133 @@ public final class FloatService extends Service {
                 }
             }
         });
+    }
+
+    static String[] sanitizeSlotImages(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            JSONObject input = new JSONObject(raw);
+            JSONObject imagesOut = new JSONObject();
+            JSONObject imagesIn = input.optJSONObject("images");
+            if (imagesIn != null) {
+                java.util.Iterator<String> keys = imagesIn.keys();
+                while (keys.hasNext() && imagesOut.length() < MAX_SLOT_IMAGE_ENTRIES) {
+                    String key = keys.next();
+                    if (!SLOT_ID_PATTERN.matcher(key).matches()) continue;
+                    String uri = imagesIn.optString(key, "");
+                    if (uri.length() > MAX_SLOT_IMAGE_URI_LEN) continue;
+                    if (!DATA_IMAGE_PATTERN.matcher(uri).matches()) continue;
+                    imagesOut.put(key, uri);
+                }
+            }
+            JSONArray missingOut = new JSONArray();
+            java.util.HashSet<String> seenMissing = new java.util.HashSet<>();
+            JSONArray missingIn = input.optJSONArray("missing");
+            if (missingIn != null) {
+                for (int i = 0; i < missingIn.length() && missingOut.length() < MAX_SLOT_IMAGE_ENTRIES; i++) {
+                    String key = missingIn.optString(i, "");
+                    if (!SLOT_ID_PATTERN.matcher(key).matches()) continue;
+                    if (imagesOut.has(key) || !seenMissing.add(key)) continue;
+                    missingOut.put(key);
+                }
+            }
+            if (imagesOut.length() == 0 && missingOut.length() == 0) return null;
+            JSONObject out = new JSONObject();
+            out.put("images", imagesOut);
+            out.put("missing", missingOut);
+            return new String[]{
+                out.toString(),
+                String.valueOf(imagesOut.length()),
+                String.valueOf(missingOut.length()),
+            };
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private static String mergeSlotImagesJson(String existingJson, String incomingJson) {
+        if (existingJson == null || existingJson.isEmpty()) return incomingJson;
+        try {
+            JSONObject base = new JSONObject(existingJson);
+            JSONObject add = new JSONObject(incomingJson);
+            JSONObject images = base.optJSONObject("images");
+            if (images == null) images = new JSONObject();
+            JSONObject addImages = add.optJSONObject("images");
+            if (addImages != null) {
+                java.util.Iterator<String> keys = addImages.keys();
+                while (keys.hasNext() && images.length() < MAX_SLOT_IMAGE_ENTRIES) {
+                    String k = keys.next();
+                    images.put(k, addImages.getString(k));
+                }
+            }
+            java.util.LinkedHashSet<String> missingSet = new java.util.LinkedHashSet<>();
+            JSONArray baseMissing = base.optJSONArray("missing");
+            if (baseMissing != null) {
+                for (int i = 0; i < baseMissing.length(); i++) {
+                    String k = baseMissing.optString(i, "");
+                    if (!k.isEmpty() && !images.has(k)) missingSet.add(k);
+                }
+            }
+            JSONArray addMissing = add.optJSONArray("missing");
+            if (addMissing != null) {
+                for (int i = 0; i < addMissing.length(); i++) {
+                    String k = addMissing.optString(i, "");
+                    if (!k.isEmpty() && !images.has(k)) missingSet.add(k);
+                }
+            }
+            JSONArray missing = new JSONArray();
+            for (String k : missingSet) {
+                if (missing.length() >= MAX_SLOT_IMAGE_ENTRIES) break;
+                missing.put(k);
+            }
+            JSONObject merged = new JSONObject();
+            merged.put("images", images);
+            merged.put("missing", missing);
+            return merged.toString();
+        } catch (JSONException e) {
+            return incomingJson;
+        }
+    }
+
+    void fastSlotImages(FastLane lane, int slot, int turn, String sanitizedJson) {
+        if (sanitizedJson == null || slot < 0 || slot >= slotImagesJson.length) return;
+        main.post(() -> {
+            if (stopped || lane != fast) return;
+            if (turn < slotImagesTurn[slot]) return;
+            String merged = (turn == slotImagesTurn[slot])
+                ? mergeSlotImagesJson(slotImagesJson[slot], sanitizedJson)
+                : sanitizedJson;
+            slotImagesTurn[slot] = turn;
+            slotImagesJson[slot] = merged;
+            if (htmlCard != null && htmlSlot == slot) {
+                htmlCard.patchSlotImages(merged, turn);
+            }
+            if (host != null) {
+                var context = host.getCurrentReactContext();
+                if (context != null && context.hasActiveReactInstance()) {
+                    try {
+                        JSONObject event = new JSONObject(merged);
+                        event.put("slot", slot);
+                        event.put("turn", turn);
+                        context.emitDeviceEvent("LiveFloatSlotImages", event.toString());
+                    } catch (JSONException ignored) {}
+                }
+            }
+        });
+    }
+
+    String slotImages(long id, int slot) {
+        if (!active(id) || slot < 0 || slot >= slotImagesJson.length) return "";
+        String cached = slotImagesJson[slot];
+        if (cached == null || cached.isEmpty()) return "";
+        try {
+            JSONObject out = new JSONObject(cached);
+            out.put("slot", slot);
+            out.put("turn", slotImagesTurn[slot]);
+            return out.toString();
+        } catch (JSONException e) {
+            return "";
+        }
     }
 
     private void dismiss() {
@@ -1136,6 +1281,8 @@ public final class FloatService extends Service {
             htmlCard = null;
         }
         pendingHtml = null;
+        java.util.Arrays.fill(slotImagesJson, null);
+        java.util.Arrays.fill(slotImagesTurn, 0);
         remove(root);
         if (surface != null) surface.stop();
         if (host != null) {

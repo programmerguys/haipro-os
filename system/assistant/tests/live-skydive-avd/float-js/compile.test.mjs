@@ -385,4 +385,17 @@ test('Taku panel kit and any catalog/custom controls compile freely in turn mode
   const freeOk=await check(freeDoc,'final');
   assert.equal(freeOk.issue,'');
   assert.ok(freeOk.components.includes('TaskList'));
+
+  // Optional SlotImage semantic cutout primitive compiles cleanly in both final and partial region modes.
+  const slotDoc='export function usePage(){return {}}\n\n'+
+    '<View style={{flexDirection:"row",gap:10,alignItems:"center"}}>'+
+      '<SlotImage id="egg" query="煮鸡蛋" width={64} height={64} radius={12}/>'+
+      '<StatTile label="蛋白质" value="6.3" unit="g" tone="positive"/>'+
+    '</View>';
+  const slotFinal=await check(slotDoc,'final');
+  assert.equal(slotFinal.issue,'');
+  assert.ok(slotFinal.components.includes('SlotImage'));
+  const slotRegion=await check(slotDoc,'partial');
+  assert.equal(slotRegion.issue,'');
+  assert.ok(slotRegion.components.includes('SlotImage'));
 })

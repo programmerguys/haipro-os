@@ -74,7 +74,7 @@ function installHost({withEvents,geometry}){
   const events=new EventTarget();
   window.signal=(name,detail)=>events.dispatchEvent(new CustomEvent(name,{detail}));
   modules['react-native']={
-    View,ScrollView:node('div'),Text:node('span'),Pressable:node('button'),ActivityIndicator:node('i'),
+    View,ScrollView:node('div'),Text:node('span'),Image:node('img'),Pressable:node('button'),ActivityIndicator:node('i'),
     Animated:{View,Value,subtract:()=>0,sequence:animation,timing:animation,loop:animation,parallel:animation},
     Easing:{bezier:()=>x=>x,in:x=>x,out:x=>x,quad:x=>x*x,linear:x=>x},
     DeviceEventEmitter:withEvents?{addListener(name,fn){

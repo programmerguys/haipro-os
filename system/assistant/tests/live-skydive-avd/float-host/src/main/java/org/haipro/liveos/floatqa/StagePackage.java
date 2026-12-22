@@ -66,5 +66,9 @@ public final class StagePackage extends BaseReactPackage {
         public String meta() {
             return session == null ? "{}" : session.meta(revision);
         }
+        @ReactMethod(isBlockingSynchronousMethod = true)
+        public String slotImages(double slot) {
+            return session == null ? "" : session.slotImages(revision, (int)slot);
+        }
     }
 }
