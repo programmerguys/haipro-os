@@ -341,3 +341,38 @@ test('a streamed MDX region consumes live props and never inherits whole page co
   assert.equal(page.sha,(await compilePart(false)).sha);
   assert.ok((await compilePart(true,source.replace('ui.p','ui.missing'))).issue);
 })
+
+test('Taku panel kit components compile in turn mode while still requiring Next or Scrub',async t=>{
+  const target=process.env.FLOAT_PREFIX||join(temp,'prefix.js');
+  const child=spawn(process.execPath,[fileURLToPath(new URL('./compile.mjs',import.meta.url)),target,'--turns'],{stdio:['pipe','pipe','inherit']});
+  t.after(()=>{child.stdin.end();child.kill()});
+  const out=createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  assert.equal((await out.next()).value,'READY');
+  async function check(source,stream='final'){
+    child.stdin.write(JSON.stringify({state:{},stream,source,region:stream==='partial'})+'\n');
+    return JSON.parse((await out.next()).value);
+  }
+  const panelDoc='export function usePage(){const [p,setP]=useState(18);return {p,setP}}\n\n'+
+    '<View style={{gap:10}}>'+
+      '<View style={{flexDirection:"row",gap:8}}>'+
+        '<StatTile label="咖啡粉" value={ui.p} unit="g" tone="neutral"/>'+
+        '<StatTile label="总注水" value={ui.p*15} unit="ml" tone="positive"/>'+
+      '</View>'+
+      '<RangeMeter value={ui.p} min={10} max={30} label="浓度区间" status="均衡" tone="brand"/>'+
+      '<SegmentBar segments={[{label:"闷蒸",value:ui.p*2},{label:"主注",value:ui.p*13}]} legend/>'+
+      '<InfoRow label="建议水温" value="92 ℃" detail="浅中烘" highlight divider/>'+
+      '<StatusTag label="1:15 黄金比" tone="brand"/>'+
+      '<Next label="生成注水步骤"/>'+
+    '</View>';
+  const ok=await check(panelDoc,'final');
+  assert.equal(ok.issue,'');
+  for(const name of ['StatTile','RangeMeter','SegmentBar','InfoRow','StatusTag','Next']){
+    assert.ok(ok.components.includes(name),'missing '+name);
+  }
+  // Declarative panel components alone without Next or Scrub must still fail final turn validation.
+  const noControl=panelDoc.replace('<Next label="生成注水步骤"/>','');
+  assert.ok((await check(noControl,'final')).issue);
+  // Partial region with panel components compiles cleanly for streaming work region.
+  const regionOk=await check(noControl,'partial');
+  assert.equal(regionOk.issue,'');
+})

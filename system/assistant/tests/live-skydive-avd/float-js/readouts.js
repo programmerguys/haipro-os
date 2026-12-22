@@ -2,7 +2,7 @@ import React from 'react';
 import {AccessibilityInfo, Animated, Easing, View} from 'react-native';
 
 const ink = '#1B1B1B';
-const secondary = '#626265';
+const secondary = 'rgba(0,0,0,0.64)';
 const body = {includeFontPadding: false, fontSize: 15, lineHeight: 21, color: ink};
 const detailText = {...body, fontSize: 13, lineHeight: 18, color: secondary};
 const number = {...body, fontVariant: ['tabular-nums']};
@@ -107,7 +107,7 @@ export function createReadouts({Text, Pressable}) {
   }
 
   function ScoreBoard({leftLabel, rightLabel, left, right, onPressLeft, onPressRight, detail,
-    leftColor = '#FF5A3C', rightColor = '#346BE8', style}) {
+    leftColor = '#FF5A1F', rightColor = '#1B1B1B', style}) {
     const a = Number.isFinite(left) ? Math.max(0, left) : 0;
     const b = Number.isFinite(right) ? Math.max(0, right) : 0;
     const dot = {width: 5, height: 5, borderRadius: 3, backgroundColor: ink};
@@ -189,8 +189,8 @@ export function createReadouts({Text, Pressable}) {
   }
 
   function DataRow({label, value, detail, accent, style}) {
-    return <View style={[{height: 60, flexDirection: 'row', alignItems: 'center', gap: 10,
-      paddingHorizontal: 12, borderRadius: 16, backgroundColor: '#F0F0F0'}, style]}>
+    return <View style={[{minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10,
+      paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.06)'}, style]}>
       {accent ? <View style={{height: 10, width: 10, borderRadius: 5, backgroundColor: accent}}/> : null}
       <View style={{flex: 1, minWidth: 0, gap: 1}}>
         <Text numberOfLines={1} style={{...body, fontWeight: '500'}}>{label}</Text>

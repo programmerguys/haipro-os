@@ -12,7 +12,7 @@ async function build(){
   const out=path.resolve(process.argv[2]);
   const root=path.join(out,'runtime');
   fs.mkdirSync(root,{recursive:true,mode:0o700});
-  for (const name of ['index.js','plot.js','candles.js','controls.js','readouts.js','discovery.js','transitions.js','tools.js','components.json']) {
+  for (const name of ['index.js','plot.js','candles.js','controls.js','readouts.js','discovery.js','transitions.js','tools.js','panel-kit.js','components.json']) {
     fs.copyFileSync(path.join(__dirname,name),path.join(root,name));
   }
   const config=metro.mergeConfig(rn.getDefaultConfig(root),{

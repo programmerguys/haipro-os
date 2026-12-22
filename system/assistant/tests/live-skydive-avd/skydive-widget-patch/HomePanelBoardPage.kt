@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -53,8 +55,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.agentos.agent.home.design.Backdrop
+import org.agentos.agent.home.design.ButtonSize
+import org.agentos.agent.home.design.ButtonStyle
+import org.agentos.agent.home.design.GlassSurface
+import org.agentos.agent.home.design.PixelGlyph
+import org.agentos.agent.home.design.TakuButton
 import org.agentos.agent.home.design.TakuIcon
 import org.agentos.agent.home.design.TakuIcons
+import org.agentos.agent.home.design.TakuRadius
+import org.agentos.agent.home.design.TakuSize
 import org.agentos.agent.home.design.TakuSpacing
 import org.agentos.agent.home.design.TakuTheme
 import org.agentos.agent.home.ui.HomeController
@@ -66,14 +76,45 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+// Taku Panel Delivery (2026-12-22) semantic palette tokens.
+private object PanelTokens {
+  val brand = Color(0xFFFF5A1F)          // --accents-brand / --status-low
+  val positive = Color(0xFF64CE74)       // --status-positive
+  val positiveFill = Color(0x3D64CE74)   // --fills-proactive (24%)
+  val solidInk = Color(0xFF1B1B1B)       // --labels-solid
+  val tickInactiveLight = Color(0x1F000000)
+  val tickInactiveDark = Color(0x24FFFFFF)
+
+  // 135-deg specular glass rim from Glass/Light (glass.css).
+  fun specularRim(isDark: Boolean): Brush = if (isDark) {
+    Brush.linearGradient(
+      0f to Color(0x38FFFFFF),
+      0.28f to Color(0x0AFFFFFF),
+      0.72f to Color(0x0AFFFFFF),
+      1f to Color(0x38FFFFFF),
+    )
+  } else {
+    Brush.linearGradient(
+      0f to Color(0x80FFFFFF),
+      0.28f to Color(0x14FFFFFF),
+      0.72f to Color(0x14FFFFFF),
+      1f to Color(0x80FFFFFF),
+    )
+  }
+}
+
 /**
- * Restored desktop Panels board page: shows floating widget cards pinned from Skydive/LiveFloat
- * (with interactive live slider, reopen full card, and unpin/delete) plus existing Assistant
- * `taku.panels/1` pinned conversation panels underneath.
+ * Desktop Panels board aligned with Taku Panel Delivery (Feed & Panel Components):
+ * - 40dp Feed header row with live count pill
+ * - 64dp horizontal Glass Pill Rail with 40dp DotMatrix glyphs & quick value readouts
+ * - 24dp GlassSurface cards with 1dp specular rim, RangeScale tick sliders, inset metric tiles,
+ *   and 40dp pill ActionRow controls
+ * - Unified GlassSurface conversation panels underneath.
  */
 @Composable
 fun HomePanelBoardPage(
   controller: HomeController,
+  backdrop: Backdrop? = null,
   topInset: Dp,
   bottomInset: Dp,
   modifier: Modifier = Modifier,
@@ -84,128 +125,305 @@ fun HomePanelBoardPage(
   val directory by controller.panelDirectory.state.collectAsStateWithLifecycle()
   val scroll = rememberScrollState()
   var busyOpenId by remember { mutableStateOf<String?>(null) }
+  val colors = TakuTheme.colors
+  val rim = remember(colors.isDark) { PanelTokens.specularRim(colors.isDark) }
+
+  fun reopenWidget(widget: PinnedWidget) {
+    if (busyOpenId != null) return
+    busyOpenId = widget.id
+    scope.launch {
+      try {
+        SkydiveWidgetBridge.reopenPinned(context, widget)
+        Toast.makeText(context, "已打开 ${widget.title}", Toast.LENGTH_SHORT).show()
+      } catch (e: Exception) {
+        Toast.makeText(context, "暂时无法打开悬浮卡：${e.message ?: "桥接未连接"}", Toast.LENGTH_SHORT).show()
+      } finally {
+        busyOpenId = null
+      }
+    }
+  }
+
+  fun openConversationPanel(entry: PanelDirectory.Entry) {
+    scope.launch {
+      val threadId = withContext(Dispatchers.IO) {
+        runCatching {
+          val res = context.contentResolver.call(
+            android.net.Uri.parse("content://org.agentos.assistant.open-access"),
+            "panels/get",
+            JSONObject().put("panelId", entry.panelId).toString(),
+            null,
+          )
+          val raw = res?.getString("result") ?: return@runCatching null
+          val env = JSONObject(raw)
+          if (!env.optBoolean("ok")) return@runCatching null
+          env.optJSONObject("result")?.optJSONObject("panel")?.optString("originThreadId")?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+      }
+      if (threadId != null) {
+        runCatching {
+          context.startActivity(
+            Intent().setClassName(context.packageName, "org.agentos.agent.MainActivity")
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+              .putExtra("threadId", threadId),
+          )
+        }.onFailure {
+          Toast.makeText(context, "暂时无法打开原会话", Toast.LENGTH_SHORT).show()
+        }
+      } else {
+        Toast.makeText(context, "原会话暂不可用", Toast.LENGTH_SHORT).show()
+      }
+    }
+  }
 
   Column(
     modifier = modifier
       .fillMaxSize()
       .verticalScroll(scroll)
-      .padding(start = TakuSpacing.gutter, end = TakuSpacing.gutter, top = topInset, bottom = bottomInset),
-    verticalArrangement = Arrangement.spacedBy(14.dp),
+      .padding(top = topInset, bottom = bottomInset),
+    verticalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
   ) {
+    // 40dp Feed header row (MobileFeed .dateRow)
     Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = TakuSpacing.gutter)
+        .height(40.dp),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       BasicText(
         text = "Panels",
-        style = TakuTheme.type.headingXl.copy(color = Color(0xFF141416)),
+        style = TakuTheme.type.heading2xl.copy(color = colors.textPrimary, fontSize = 28.sp),
         modifier = Modifier.semantics { heading() },
       )
-      Spacer(Modifier.width(10.dp))
       val total = pinned.size + directory.entries.size
       if (total > 0) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(100.dp))
-            .background(Color(0x14000000))
-            .padding(horizontal = 10.dp, vertical = 3.dp),
+        GlassSurface(
+          backdrop = backdrop,
+          shape = CircleShape,
+          fill = colors.surfaceRaised,
+          modifier = Modifier.border(1.dp, rim, CircleShape),
         ) {
-          BasicText(
-            text = "$total 已固定",
-            style = TakuTheme.type.bodySm.copy(color = Color(0xFF3A3A3F), fontSize = 12.sp),
-          )
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (pinned.isNotEmpty()) PanelTokens.positive else colors.textTertiary),
+            )
+            BasicText(
+              text = "$total 项已固定",
+              style = TakuTheme.type.bodySmMedium.copy(color = colors.textSecondary, fontSize = 12.sp),
+            )
+          }
         }
       }
     }
 
-    if (pinned.isEmpty() && directory.entries.isEmpty()) {
-      Box(
+    // 64dp horizontal Glass Pill Rail (MobileFeed .rail: 16dp side insets, 8dp gap, 40dp DotMatrix artwork)
+    if (pinned.isNotEmpty() || directory.entries.isNotEmpty()) {
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(24.dp))
-          .background(Color(0xE8FFFFFF))
-          .border(1.dp, Color(0x14000000), RoundedCornerShape(24.dp))
-          .padding(horizontal = 22.dp, vertical = 28.dp),
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = TakuSpacing.gutter),
+        horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          BasicText(
-            text = "还没有固定的卡片",
-            style = TakuTheme.type.bodyMdMedium.copy(color = Color(0xFF18181B), fontSize = 16.sp),
+        for (widget in pinned) key("pill:${widget.id}") {
+          PanelRailPill(
+            backdrop = backdrop,
+            rim = rim,
+            glyph = inferGlyph(widget.title),
+            label = widget.title,
+            value = widget.p?.let { formatNumber(it) },
+            unit = inferUnit(widget),
+            active = busyOpenId == widget.id,
+            onClick = { reopenWidget(widget) },
           )
-          BasicText(
-            text = "在悬浮工具卡右上角点「固定」，即可留在这里随时查看与调整。",
-            style = TakuTheme.type.bodyMd.copy(color = Color(0xFF63636A), fontSize = 14.sp, lineHeight = 20.sp),
+        }
+        for (entry in directory.entries) key("dirpill:${entry.panelId}") {
+          PanelRailPill(
+            backdrop = backdrop,
+            rim = rim,
+            glyph = inferGlyph(entry.title.ifBlank { "chat" }),
+            label = entry.title.ifBlank { "会话面板" },
+            value = null,
+            unit = null,
+            active = false,
+            onClick = { openConversationPanel(entry) },
           )
         }
       }
     }
 
-    for (widget in pinned) key(widget.id) {
-      PinnedWidgetCard(
-        widget = widget,
-        opening = busyOpenId == widget.id,
-        onValueCommit = { next -> controller.pinnedWidgets.updateValue(widget.id, next) },
-        onOpen = {
-          if (busyOpenId != null) return@PinnedWidgetCard
-          busyOpenId = widget.id
-          scope.launch {
-            try {
-              SkydiveWidgetBridge.reopenPinned(context, widget)
-              Toast.makeText(context, "已打开：${widget.title}", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-              Toast.makeText(context, "暂时无法打开悬浮卡：${e.message ?: "桥接未连接"}", Toast.LENGTH_SHORT).show()
-            } finally {
-              busyOpenId = null
-            }
-          }
-        },
-        onUnpin = {
-          controller.pinnedWidgets.unpin(widget.id)
-          Toast.makeText(context, "已取消固定：${widget.title}", Toast.LENGTH_SHORT).show()
-        },
-      )
-    }
+    // Main 380dp-grid card stack (16dp side gutters, 16dp vertical spacing)
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = TakuSpacing.gutter),
+      verticalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
+    ) {
+      if (pinned.isEmpty() && directory.entries.isEmpty()) {
+        EmptyPanelsCard(backdrop = backdrop, rim = rim)
+      }
 
-    if (directory.entries.isNotEmpty()) {
-      BasicText(
-        text = "原会话面板",
-        style = TakuTheme.type.bodyMdMedium.copy(color = Color(0xFF4A4A52), fontSize = 13.sp),
-        modifier = Modifier.padding(start = 4.dp, top = 6.dp).semantics { heading() },
-      )
-      for (entry in directory.entries) key("dir:${entry.panelId}") {
-        DirectoryPanelRow(
-          entry = entry,
-          onClick = {
-            scope.launch {
-              val threadId = withContext(Dispatchers.IO) {
-                runCatching {
-                  val res = context.contentResolver.call(
-                    android.net.Uri.parse("content://org.agentos.assistant.open-access"),
-                    "panels/get",
-                    JSONObject().put("panelId", entry.panelId).toString(),
-                    null,
-                  )
-                  val raw = res?.getString("result") ?: return@runCatching null
-                  val env = JSONObject(raw)
-                  if (!env.optBoolean("ok")) return@runCatching null
-                  env.optJSONObject("result")?.optJSONObject("panel")?.optString("originThreadId")?.takeIf { it.isNotBlank() }
-                }.getOrNull()
-              }
-              if (threadId != null) {
-                runCatching {
-                  context.startActivity(
-                    Intent().setClassName(context.packageName, "org.agentos.agent.MainActivity")
-                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                      .putExtra("threadId", threadId),
-                  )
-                }.onFailure {
-                  Toast.makeText(context, "暂时无法打开原会话", Toast.LENGTH_SHORT).show()
-                }
-              } else {
-                Toast.makeText(context, "原会话暂不可用", Toast.LENGTH_SHORT).show()
-              }
-            }
+      for (widget in pinned) key(widget.id) {
+        PinnedWidgetCard(
+          widget = widget,
+          backdrop = backdrop,
+          rim = rim,
+          opening = busyOpenId == widget.id,
+          onValueCommit = { next -> controller.pinnedWidgets.updateValue(widget.id, next) },
+          onOpen = { reopenWidget(widget) },
+          onUnpin = {
+            controller.pinnedWidgets.unpin(widget.id)
+            Toast.makeText(context, "已移除 ${widget.title}", Toast.LENGTH_SHORT).show()
           },
+        )
+      }
+
+      if (directory.entries.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(TakuSpacing.md)) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            BasicText(
+              text = "会话面板",
+              style = TakuTheme.type.bodyMdMedium.copy(color = colors.textTertiary, fontSize = 13.sp),
+              modifier = Modifier.semantics { heading() },
+            )
+            BasicText(
+              text = "${directory.entries.size}",
+              style = TakuTheme.type.bodySmMedium.copy(color = colors.textPlaceholder, fontSize = 12.sp),
+            )
+          }
+          for (entry in directory.entries) key("dir:${entry.panelId}") {
+            DirectoryPanelCard(
+              entry = entry,
+              backdrop = backdrop,
+              rim = rim,
+              onClick = { openConversationPanel(entry) },
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PanelRailPill(
+  backdrop: Backdrop?,
+  rim: Brush,
+  glyph: String,
+  label: String,
+  value: String?,
+  unit: String?,
+  active: Boolean,
+  onClick: () -> Unit,
+) {
+  val colors = TakuTheme.colors
+  GlassSurface(
+    backdrop = backdrop,
+    shape = CircleShape,
+    fill = colors.surfaceCard,
+    modifier = Modifier
+      .height(TakuSize.pill)
+      .shadow(elevation = 6.dp, shape = CircleShape, ambientColor = colors.shadowBadge, spotColor = colors.shadowBadge)
+      .border(1.dp, rim, CircleShape)
+      .clickable(onClick = onClick),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = TakuSpacing.md, vertical = TakuSpacing.md),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+    ) {
+      // 40dp DotMatrix artwork container (Panel Delivery global rule: 40px frame, 3px dots, 4px pitch)
+      Box(
+        modifier = Modifier
+          .size(40.dp)
+          .clip(CircleShape)
+          .background(if (active) PanelTokens.brand.copy(alpha = 0.14f) else colors.fillSubtle),
+        contentAlignment = Alignment.Center,
+      ) {
+        PixelGlyph(
+          glyph = glyph,
+          size = 28.dp,
+          color = if (active) PanelTokens.brand else colors.icon,
+        )
+      }
+      BasicText(
+        text = label,
+        style = TakuTheme.type.bodyLg.copy(color = colors.textSecondary, fontSize = 15.sp),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      if (!value.isNullOrBlank()) {
+        Row(
+          verticalAlignment = Alignment.Bottom,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          BasicText(
+            text = value,
+            style = TakuTheme.type.headingXl.copy(color = colors.textPrimary, fontSize = 22.sp),
+            maxLines = 1,
+          )
+          if (!unit.isNullOrBlank()) {
+            BasicText(
+              text = unit,
+              style = TakuTheme.type.bodyMd.copy(color = colors.textTertiary, fontSize = 13.sp),
+              modifier = Modifier.padding(bottom = 1.dp),
+              maxLines = 1,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun EmptyPanelsCard(backdrop: Backdrop?, rim: Brush) {
+  val colors = TakuTheme.colors
+  val shape = RoundedCornerShape(TakuRadius.card)
+  GlassSurface(
+    backdrop = backdrop,
+    shape = shape,
+    fill = colors.surfaceCard,
+    modifier = Modifier
+      .fillMaxWidth()
+      .shadow(elevation = 8.dp, shape = shape, ambientColor = colors.shadowBadge, spotColor = colors.shadowBadge)
+      .border(1.dp, rim, shape),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(44.dp)
+          .clip(CircleShape)
+          .background(colors.fillSubtle),
+        contentAlignment = Alignment.Center,
+      ) {
+        PixelGlyph(glyph = "pin", size = 30.dp, color = colors.textSecondary)
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        BasicText(
+          text = "暂无固定卡片",
+          style = TakuTheme.type.bodyLgMedium.copy(color = colors.textPrimary, fontSize = 16.sp),
+        )
+        BasicText(
+          text = "点击悬浮工具卡右上角图钉即可固定到这里随时调节",
+          style = TakuTheme.type.bodyMd.copy(color = colors.textTertiary, fontSize = 13.sp, lineHeight = 19.sp),
         )
       }
     }
@@ -215,134 +433,304 @@ fun HomePanelBoardPage(
 @Composable
 private fun PinnedWidgetCard(
   widget: PinnedWidget,
+  backdrop: Backdrop?,
+  rim: Brush,
   opening: Boolean,
   onValueCommit: (Double) -> Unit,
   onOpen: () -> Unit,
   onUnpin: () -> Unit,
 ) {
+  val colors = TakuTheme.colors
   var sliderValue by remember(widget.id, widget.p) {
     mutableDoubleStateOf(widget.p ?: ((widget.scrubMin + widget.scrubMax) / 2.0))
   }
   val hasSlider = widget.p != null && widget.scrubMax > widget.scrubMin
-  val shape = RoundedCornerShape(24.dp)
+  val shape = RoundedCornerShape(TakuRadius.card)
+  val unit = remember(widget) { inferUnit(widget) }
 
-  Column(
+  // Filter raw texts cleanly, merge split number+unit pairs (e.g. "270" + "ml" -> "270 ml"),
+  // and extract structured (label, value) metric tiles. Drop only the first occurrence of
+  // scrubLabel (the slider's own caption) so a metric tile with the same label keeps alignment.
+  val minStr = formatNumber(widget.scrubMin)
+  val maxStr = formatNumber(widget.scrubMax)
+  val curStr = formatNumber(widget.p)
+  val filtered = remember(widget.texts, widget.title, widget.scrubLabel, widget.p, widget.scrubMin, widget.scrubMax) {
+    val cleanTitle = cleanCopy(widget.title)
+    val cleanScrub = cleanCopy(widget.scrubLabel)
+    var droppedScrubLabel = false
+    var droppedCurValue = false
+    mergeAdjacentUnits(
+      widget.texts
+        .map { cleanCopy(it) }
+        .filter { token ->
+          when {
+            token.isBlank() || token == cleanTitle || token == minStr || token == maxStr -> false
+            !droppedScrubLabel && cleanScrub.isNotBlank() && token == cleanScrub -> {
+              droppedScrubLabel = true
+              false
+            }
+            !droppedCurValue && curStr.isNotBlank() && token == curStr -> {
+              droppedCurValue = true
+              false
+            }
+            else -> true
+          }
+        },
+    ).distinct()
+  }
+  val summary = filtered.firstOrNull()
+  val remaining = remember(filtered, summary) { filtered.drop(if (summary != null) 1 else 0).take(8) }
+  val metricPairs = remember(remaining) { extractMetricPairs(remaining) }
+
+  GlassSurface(
+    backdrop = backdrop,
+    shape = shape,
+    fill = colors.surfaceCard,
     modifier = Modifier
       .fillMaxWidth()
-      .shadow(elevation = 8.dp, shape = shape, ambientColor = Color(0x18000000), spotColor = Color(0x1F000000))
-      .clip(shape)
-      .background(Color(0xF7FFFFFF))
-      .border(1.dp, Color(0x12000000), shape)
-      .clickable(onClick = onOpen)
-      .padding(horizontal = 18.dp, vertical = 16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+      .shadow(elevation = 8.dp, shape = shape, ambientColor = colors.shadowBadge, spotColor = colors.shadowBadge)
+      .border(1.dp, rim, shape)
+      .clickable(onClick = onOpen),
   ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        BasicText(
-          text = widget.title,
-          style = TakuTheme.type.headingLg.copy(color = Color(0xFF171717), fontSize = 17.sp, fontWeight = FontWeight.Medium),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        BasicText(
-          text = formatRelativeTime(widget.updatedAt),
-          style = TakuTheme.type.bodySm.copy(color = Color(0xFF7B7B82), fontSize = 12.sp),
-        )
-      }
-      Spacer(Modifier.width(8.dp))
-      Box(
-        modifier = Modifier
-          .clip(RoundedCornerShape(100.dp))
-          .background(if (opening) Color(0xFF454549) else Color(0xFF171717))
-          .clickable(enabled = !opening, onClick = onOpen)
-          .padding(horizontal = 13.dp, vertical = 7.dp),
+      // Zile Card Header: 16dp functional icon + 14sp title left, timestamp right in tertiary ink
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        BasicText(
-          text = if (opening) "打开中" else "打开",
-          style = TakuTheme.type.bodySm.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium),
-        )
-      }
-      Spacer(Modifier.width(8.dp))
-      Box(
-        modifier = Modifier
-          .size(32.dp)
-          .clip(CircleShape)
-          .background(Color(0xFFF2F2F4))
-          .clickable(onClick = onUnpin),
-        contentAlignment = Alignment.Center,
-      ) {
-        TakuIcon(TakuIcons.Close, 13.dp, tint = Color(0xFF222225))
-      }
-    }
-
-    val summary = widget.texts.firstOrNull { it != widget.title && it != widget.scrubLabel }
-    val detailLines = widget.texts.filter {
-      it != widget.title && it != summary && it != widget.scrubLabel && it != formatNumber(widget.p)
-    }.take(4)
-
-    if (!summary.isNullOrBlank()) {
-      BasicText(
-        text = summary,
-        style = TakuTheme.type.headingLg.copy(color = Color(0xFF111113), fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-
-    if (hasSlider) {
-      CompactPanelSlider(
-        label = widget.scrubLabel.ifBlank { "数值" },
-        value = sliderValue,
-        min = widget.scrubMin,
-        max = widget.scrubMax,
-        step = widget.scrubStep,
-        onValueChange = { sliderValue = it },
-        onValueCommitted = onValueCommit,
-      )
-    }
-
-    if (detailLines.isNotEmpty()) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(14.dp))
-          .background(Color(0xFFF5F6F8))
-          .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-      ) {
-        for (line in detailLines) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          TakuIcon(
+            icon = if (hasSlider) TakuIcons.Sliders else TakuIcons.Sparkle,
+            size = TakuSize.iconSm,
+            tint = colors.textSecondary,
+          )
           BasicText(
-            text = line,
-            style = TakuTheme.type.bodySm.copy(color = Color(0xFF36383E), fontSize = 13.sp, lineHeight = 19.sp),
-            maxLines = 2,
+            text = widget.title,
+            style = TakuTheme.type.bodyMdMedium.copy(color = colors.textSecondary, fontSize = 14.sp),
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
         }
+        Spacer(Modifier.width(8.dp))
+        BasicText(
+          text = formatRelativeTime(widget.updatedAt),
+          style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 12.sp),
+          maxLines = 1,
+        )
       }
-    }
 
-    val footerParts = buildList {
-      add("第 ${widget.turn} 步")
-      if (widget.nextLabel.isNotBlank()) add("下一步：${widget.nextLabel}")
-    }
-    if (footerParts.isNotEmpty()) {
-      BasicText(
-        text = footerParts.joinToString(" · "),
-        style = TakuTheme.type.bodySm.copy(color = Color(0xFF7B7B82), fontSize = 12.sp),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      // Hero metric & summary row (RangeScale / MetricSummary hierarchy)
+      if (hasSlider) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+          verticalAlignment = Alignment.Bottom,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            BasicText(
+              text = formatNumber(sliderValue),
+              style = TakuTheme.type.heading4xl.copy(
+                color = colors.textPrimary,
+                fontSize = 40.sp,
+                lineHeight = 44.sp,
+              ),
+              maxLines = 1,
+            )
+            if (!unit.isNullOrBlank()) {
+              BasicText(
+                text = unit,
+                style = TakuTheme.type.bodyLg.copy(color = colors.textTertiary, fontSize = 15.sp),
+                modifier = Modifier.padding(bottom = 4.dp),
+                maxLines = 1,
+              )
+            }
+          }
+          Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.weight(1f).padding(start = 12.dp, bottom = 3.dp),
+          ) {
+            if (!summary.isNullOrBlank()) {
+              BasicText(
+                text = summary,
+                style = TakuTheme.type.bodyMdMedium.copy(color = colors.textPrimary, fontSize = 14.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            if (widget.scrubLabel.isNotBlank()) {
+              BasicText(
+                text = widget.scrubLabel,
+                style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 12.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+
+        // Zile RangeScale tick slider with #FF5A1F brand marker
+        TakuRangeSlider(
+          value = sliderValue,
+          min = widget.scrubMin,
+          max = widget.scrubMax,
+          step = widget.scrubStep,
+          onValueChange = { sliderValue = it },
+          onValueCommitted = onValueCommit,
+        )
+      } else if (!summary.isNullOrBlank()) {
+        BasicText(
+          text = summary,
+          style = TakuTheme.type.headingXl.copy(
+            color = colors.textPrimary,
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
+          ),
+          modifier = Modifier.padding(horizontal = 2.dp),
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      // Structured inset tiles (12dp radius, --fills-inset-content-background rgba(0,0,0,0.06))
+      if (metricPairs != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+        ) {
+          for ((idx, pair) in metricPairs.withIndex()) {
+            val highlight = idx == metricPairs.lastIndex && metricPairs.size >= 2
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(TakuRadius.lg))
+                .background(if (highlight) PanelTokens.positiveFill else colors.fillPlaceholder)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              BasicText(
+                text = pair.first,
+                style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 12.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              BasicText(
+                text = pair.second,
+                style = TakuTheme.type.headingLg.copy(
+                  color = colors.textPrimary,
+                  fontSize = 19.sp,
+                  fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      } else if (remaining.isNotEmpty()) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(TakuRadius.lg))
+            .background(colors.fillPlaceholder)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          remaining.take(3).forEachIndexed { idx, line ->
+            if (idx > 0) {
+              Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(colors.strokeHairline))
+            }
+            BasicText(
+              text = line,
+              style = TakuTheme.type.bodyMd.copy(color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp),
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+
+      // Micro tags row (--fills-tag-background, no middle-dot separators)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.fillSubtle)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        ) {
+          BasicText(
+            text = "第 ${widget.turn} 步",
+            style = TakuTheme.type.bodySmMedium.copy(color = colors.textTertiary, fontSize = 11.sp),
+          )
+        }
+        if (widget.nextLabel.isNotBlank()) {
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(6.dp))
+              .background(colors.fillSubtle)
+              .padding(horizontal = 8.dp, vertical = 3.dp),
+          ) {
+            BasicText(
+              text = cleanCopy(widget.nextLabel),
+              style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 11.sp),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+
+      // Zile Standard ActionRow: 40dp pill buttons, 8dp gap, Secondary left, Primary (+ Sparkle) right
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        TakuButton(
+          label = "移除",
+          onClick = onUnpin,
+          style = ButtonStyle.Secondary,
+          size = ButtonSize.Large,
+          modifier = Modifier.weight(1f),
+        )
+        TakuButton(
+          label = if (opening) "打开中" else "打开卡片",
+          onClick = onOpen,
+          style = ButtonStyle.Primary,
+          size = ButtonSize.Large,
+          icon = TakuIcons.Sparkle,
+          enabled = !opening,
+          modifier = Modifier.weight(1.35f),
+        )
+      }
     }
   }
 }
 
+/**
+ * Zile RangeScale-inspired interactive tick slider:
+ * crisp vertical ticks filled with solid ink up to the active position, highlighted by a
+ * signature #FF5A1F brand marker bar and min/max endpoint readouts.
+ */
 @Composable
-private fun CompactPanelSlider(
-  label: String,
+private fun TakuRangeSlider(
   value: Double,
   min: Double,
   max: Double,
@@ -350,9 +738,12 @@ private fun CompactPanelSlider(
   onValueChange: (Double) -> Unit,
   onValueCommitted: (Double) -> Unit,
 ) {
+  val colors = TakuTheme.colors
   var widthPx by remember { mutableDoubleStateOf(1.0) }
   val span = (max - min).coerceAtLeast(1e-6)
   val ratio = ((value - min) / span).coerceIn(0.0, 1.0).toFloat()
+  val activeTickColor = colors.surfaceInverse
+  val inactiveTickColor = if (colors.isDark) PanelTokens.tickInactiveDark else PanelTokens.tickInactiveLight
 
   fun snap(rawX: Float): Double {
     val frac = (rawX / widthPx.toFloat()).coerceIn(0f, 1f)
@@ -361,22 +752,11 @@ private fun CompactPanelSlider(
     return snapped.coerceIn(min, max)
   }
 
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-      BasicText(
-        text = label,
-        style = TakuTheme.type.bodySm.copy(color = Color(0xFF43484B), fontSize = 13.sp, fontWeight = FontWeight.Medium),
-      )
-      Spacer(Modifier.weight(1f))
-      BasicText(
-        text = formatNumber(value),
-        style = TakuTheme.type.bodyMdMedium.copy(color = Color(0xFF141819), fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-      )
-    }
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(28.dp)
+        .height(34.dp)
         .onSizeChanged { widthPx = it.width.coerceAtLeast(1).toDouble() }
         .pointerInput(min, max, step) {
           detectTapGestures { offset ->
@@ -402,61 +782,217 @@ private fun CompactPanelSlider(
         },
       contentAlignment = Alignment.Center,
     ) {
-      Canvas(modifier = Modifier.fillMaxWidth().height(24.dp)) {
-        val trackH = 4.dp.toPx()
-        val thumbR = 10.dp.toPx()
+      Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+        val tickCount = 35
+        val tickW = 2.dp.toPx()
+        val tickH = 14.dp.toPx()
+        val markerW = 3.5.dp.toPx()
+        val markerH = 22.dp.toPx()
+        val pad = markerW / 2f
+        val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+        val markerX = pad + usable * ratio
         val cy = size.height / 2f
-        val usable = (size.width - thumbR * 2f).coerceAtLeast(1f)
-        val cx = thumbR + usable * ratio
+        for (i in 0 until tickCount) {
+          val frac = i.toFloat() / (tickCount - 1).toFloat()
+          val x = pad + usable * frac
+          if (abs(x - markerX) < markerW * 0.9f) continue
+          val filled = frac <= ratio
+          drawRoundRect(
+            color = if (filled) activeTickColor else inactiveTickColor,
+            topLeft = Offset(x - tickW / 2f, cy - tickH / 2f),
+            size = Size(tickW, tickH),
+            cornerRadius = CornerRadius(tickW / 2f, tickW / 2f),
+          )
+        }
         drawRoundRect(
-          color = Color(0xFFE1E5E8),
-          topLeft = Offset(0f, cy - trackH / 2f),
-          size = Size(size.width, trackH),
-          cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+          color = PanelTokens.brand,
+          topLeft = Offset(markerX - markerW / 2f, cy - markerH / 2f),
+          size = Size(markerW, markerH),
+          cornerRadius = CornerRadius(markerW / 2f, markerW / 2f),
         )
-        drawRoundRect(
-          color = Color(0xFF182422),
-          topLeft = Offset(0f, cy - trackH / 2f),
-          size = Size(cx, trackH),
-          cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
-        )
-        drawCircle(color = Color.White, radius = thumbR, center = Offset(cx, cy))
-        drawCircle(color = Color(0xFF182422), radius = thumbR - 2.dp.toPx(), center = Offset(cx, cy))
       }
+    }
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      BasicText(
+        text = formatNumber(min),
+        style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 11.sp),
+      )
+      BasicText(
+        text = formatNumber(max),
+        style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 11.sp),
+      )
     }
   }
 }
 
 @Composable
-private fun DirectoryPanelRow(entry: PanelDirectory.Entry, onClick: () -> Unit) {
-  val shape = RoundedCornerShape(18.dp)
-  Row(
+private fun DirectoryPanelCard(
+  entry: PanelDirectory.Entry,
+  backdrop: Backdrop?,
+  rim: Brush,
+  onClick: () -> Unit,
+) {
+  val colors = TakuTheme.colors
+  val shape = RoundedCornerShape(TakuRadius.card)
+  GlassSurface(
+    backdrop = backdrop,
+    shape = shape,
+    fill = colors.surfaceCard,
     modifier = Modifier
       .fillMaxWidth()
-      .clip(shape)
-      .background(Color(0xE8FFFFFF))
-      .border(1.dp, Color(0x10000000), shape)
-      .clickable(onClick = onClick)
-      .padding(horizontal = 16.dp, vertical = 14.dp),
-    verticalAlignment = Alignment.CenterVertically,
+      .shadow(elevation = 6.dp, shape = shape, ambientColor = colors.shadowBadge, spotColor = colors.shadowBadge)
+      .border(1.dp, rim, shape)
+      .clickable(onClick = onClick),
   ) {
-    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-      BasicText(
-        text = entry.title.ifBlank { "Panel" },
-        style = TakuTheme.type.bodyMdMedium.copy(color = Color(0xFF171717), fontSize = 15.sp),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      BasicText(
-        text = "打开原会话",
-        style = TakuTheme.type.bodySm.copy(color = Color(0xFF72727A), fontSize = 12.sp),
-      )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = TakuSpacing.md, vertical = TakuSpacing.md),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(TakuSpacing.md),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(40.dp)
+          .clip(CircleShape)
+          .background(colors.fillSubtle),
+        contentAlignment = Alignment.Center,
+      ) {
+        PixelGlyph(glyph = inferGlyph(entry.title.ifBlank { "chat" }), size = 28.dp, color = colors.icon)
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        BasicText(
+          text = entry.title.ifBlank { "会话面板" },
+          style = TakuTheme.type.bodyLgMedium.copy(color = colors.textPrimary, fontSize = 15.sp),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        BasicText(
+          text = "返回原会话继续",
+          style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 12.sp),
+        )
+      }
+      Row(
+        modifier = Modifier
+          .height(TakuSize.controlCompact)
+          .clip(CircleShape)
+          .background(colors.fillControl)
+          .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        BasicText(
+          text = "查看",
+          style = TakuTheme.type.bodyMdMedium.copy(color = colors.icon, fontSize = 13.sp),
+        )
+        TakuIcon(TakuIcons.Chevron, 13.dp, tint = colors.icon)
+      }
     }
-    BasicText(
-      text = "查看",
-      style = TakuTheme.type.bodySm.copy(color = Color(0xFF171717), fontSize = 13.sp, fontWeight = FontWeight.Medium),
-    )
   }
+}
+
+private val PURE_NUMBER_PATTERN = Regex("""^[+\-]?\d[\d,.]*$""")
+private val SHORT_UNIT_PATTERN = Regex("""^(?:%|g|kg|ml|L|kcal|km|m|min|h|元|克|毫升|杯|人|份|度|℃|°|分钟|小时|天|步|分|倍|次|件)$""", RegexOption.IGNORE_CASE)
+private val VALUE_PATTERN = Regex("""^(?:\d+:\d+|[+\-¥$€£]?\s*\d[\d,.]*(?:\s*(?:%|g|kg|ml|L|kcal|km|m|min|h|元|克|毫升|杯|人|份|度|℃|°|分钟|小时|天|步|分|倍|次|件))?)$""", RegexOption.IGNORE_CASE)
+
+private fun mergeAdjacentUnits(tokens: List<String>): List<String> {
+  if (tokens.size < 2) return tokens
+  val out = ArrayList<String>(tokens.size)
+  var i = 0
+  while (i < tokens.size) {
+    val cur = tokens[i]
+    val next = tokens.getOrNull(i + 1)
+    if (next != null && PURE_NUMBER_PATTERN.matches(cur) && SHORT_UNIT_PATTERN.matches(next)) {
+      val sep = if (next == "%" || next == "°") "" else " "
+      out.add("$cur$sep$next")
+      i += 2
+    } else {
+      out.add(cur)
+      i += 1
+    }
+  }
+  return out
+}
+
+private fun isValueToken(text: String): Boolean {
+  val t = text.trim()
+  return t.length <= 16 && VALUE_PATTERN.matches(t)
+}
+
+/**
+ * Pairs flat extracted text tokens (e.g. ["总注水量", "闷蒸", "270 ml", "54 ml"] or interleaved
+ * ["咖啡粉", "20 g", "总注水量", "300 ml"]) into clean (label, value) metric tiles.
+ */
+private fun extractMetricPairs(lines: List<String>): List<Pair<String, String>>? {
+  if (lines.size < 2) return null
+  // Case 1: Leading N labels followed by N values (column layout sorted by y then x, even when trailing details exist)
+  for (n in listOf(3, 2)) {
+    if (lines.size >= n * 2) {
+      val labels = lines.subList(0, n)
+      val values = lines.subList(n, n * 2)
+      if (labels.all { !isValueToken(it) && it.length <= 12 } && values.all { isValueToken(it) }) {
+        return labels.zip(values)
+      }
+    }
+  }
+  // Case 2: Interleaved [label, value, label, value]
+  val interleaved = ArrayList<Pair<String, String>>()
+  var i = 0
+  while (i + 1 < lines.size && interleaved.size < 3) {
+    if (!isValueToken(lines[i]) && lines[i].length <= 12 && isValueToken(lines[i + 1])) {
+      interleaved.add(lines[i] to lines[i + 1])
+      i += 2
+    } else {
+      break
+    }
+  }
+  if (interleaved.size >= 2) return interleaved
+  return null
+}
+
+private fun cleanCopy(text: String): String =
+  text.replace(" · ", "  ").replace("·", " ").replace(" — ", " ").trim()
+
+private fun inferGlyph(title: String): String {
+  val t = title.lowercase(Locale.ROOT)
+  return when {
+    t.contains("咖啡") || t.contains("饮") || t.contains("茶") || t.contains("coffee") -> "cup"
+    t.contains("天气") || t.contains("温度") || t.contains("太阳") -> "sun"
+    t.contains("睡眠") || t.contains("夜") || t.contains("晚") -> "moon"
+    t.contains("车") || t.contains("打车") || t.contains("行程") || t.contains("出行") -> "car"
+    t.contains("音乐") || t.contains("播") || t.contains("歌") -> "music"
+    t.contains("任务") || t.contains("清单") || t.contains("待办") || t.contains("计划") -> "list"
+    t.contains("计分") || t.contains("k线") || t.contains("算") || t.contains("电") || t.contains("功率") -> "bolt"
+    t.contains("家") || t.contains("灯") || t.contains("空调") -> "home"
+    t.contains("锁") || t.contains("安全") -> "lock"
+    t.contains("照") || t.contains("图") || t.contains("配色") -> "photo"
+    t.contains("聊") || t.contains("会话") || t.contains("消息") -> "chat"
+    else -> "pin"
+  }
+}
+
+private fun matchUnit(text: String): String? = when {
+  Regex("""\b\d+(?:\.\d+)?\s*ml\b|毫升|饮水|水量|注水""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "ml"
+  Regex("""\b\d+(?:\.\d+)?\s*g\b|粉量|克粉|克数|克""").containsMatchIn(text) -> "g"
+  Regex("""kcal|千卡|大卡|热量""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "kcal"
+  Regex("""¥|元|预算|价格|费用""").containsMatchIn(text) -> "元"
+  Regex("""%|比例|利率|折扣""").containsMatchIn(text) -> "%"
+  Regex("""℃|°|温度""").containsMatchIn(text) -> "°"
+  Regex("""分钟|\bmin\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "min"
+  Regex("""\bkm\b|公里""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "km"
+  Regex("""人|AA""").containsMatchIn(text) -> "人"
+  else -> null
+}
+
+private fun inferUnit(widget: PinnedWidget): String? {
+  val summary = widget.texts.firstOrNull { it != widget.title && it != widget.scrubLabel }.orEmpty()
+  return matchUnit(widget.scrubLabel)
+    ?: matchUnit(summary)
+    ?: matchUnit(widget.request)
+    ?: matchUnit(widget.texts.joinToString(" "))
 }
 
 private fun formatNumber(value: Double?): String {

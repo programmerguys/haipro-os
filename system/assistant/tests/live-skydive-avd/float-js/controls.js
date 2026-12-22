@@ -3,7 +3,7 @@
 import React from 'react';
 import {View} from 'react-native';
 
-const ink='#1B1B1B', muted='#5C5C5C', track='#EAEAEA', white='#FFFFFF';
+const ink='#1B1B1B', muted='rgba(0,0,0,0.64)', track='rgba(0,0,0,0.08)', white='#FFFFFF';
 const row={flexDirection:'row',alignItems:'center',gap:12};
 const center={alignItems:'center',justifyContent:'center'};
 const body={fontSize:16,lineHeight:24,includeFontPadding:false,color:ink};
@@ -34,7 +34,7 @@ function Scale({fraction}){
       backgroundColor:i/20<=fraction?ink:'#D5D5D5'
     }}/>)}
     <View style={{position:'absolute',left:(fraction*100)+'%',marginLeft:-2,
-      width:4,height:16,borderRadius:2,backgroundColor:'#FF5C21'}}/>
+      width:4,height:16,borderRadius:2,backgroundColor:'#FF5A1F'}}/>
   </View>;
 }
 

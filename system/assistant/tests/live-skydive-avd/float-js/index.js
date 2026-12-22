@@ -6,6 +6,7 @@ import {createTools} from './tools';
 import {createDiscovery} from './discovery';
 import {createControls} from './controls';
 import {createReadouts} from './readouts';
+import {createPanelKit,TAKU,fontFor} from './panel-kit';
 import catalog from './components.json';
 import {AppRegistry,NativeModules,View,Text,Pressable,ScrollView,TextInput,ActivityIndicator,AccessibilityInfo,Animated,Easing,DeviceEventEmitter} from 'react-native';
 
@@ -142,6 +143,13 @@ const DragRegion=observed(View,'slider');
 const observedNodes={Text:Label,Pressable:Tap};
 const controls=createControls(observedNodes);
 const readouts=createReadouts(observedNodes);
+function SparkleGlyph({color}){
+  return <View style={{width:14,height:14,alignItems:'center',justifyContent:'center',marginRight:6}}>
+    <View style={{position:'absolute',width:2,height:12,borderRadius:1,backgroundColor:color}}/>
+    <View style={{position:'absolute',width:12,height:2,borderRadius:1,backgroundColor:color}}/>
+    <View style={{width:5,height:5,borderRadius:1,backgroundColor:color,transform:[{rotate:'45deg'}]}}/>
+  </View>;
+}
 // A continuation describes a single user decision. The host owns sequencing;
 // model-authored documents cannot supply code to execute on a later turn.
 function Next({label,intent,patch={},variant='primary',children,style}) {
@@ -150,9 +158,10 @@ function Next({label,intent,patch={},variant='primary',children,style}) {
   const active=turn?.target===token;
   const disabled=!turn||turn.locked;
   const filled=variant==='primary';
-  const surface=filled?'#181918':variant==='quiet'?'transparent':'#F0F1F2';
+  const surface=filled?TAKU.ink:variant==='quiet'?'transparent':TAKU.fillControl;
   const simple=children==null||typeof children==='string';
   label=boundText(label,turn?.values);
+  const text=children||label;
   return <ActionRegion.Provider value={token}><Tap accessibilityLabel={label} accessibilityRole="button" disabled={disabled}
     accessibilityState={{disabled,busy:active}}
     onPress={()=>{
@@ -161,12 +170,14 @@ function Next({label,intent,patch={},variant='primary',children,style}) {
           intent:intent||label,patch};
       } else return false;
     }}
-    style={({pressed})=>[{minHeight:50,paddingHorizontal:16,paddingVertical:10,alignItems:'center',
-      justifyContent:'center',borderRadius:25,backgroundColor:surface},style,
-      pressed&&!disabled&&{opacity:.78,...(turn?.motion?{transform:[{scale:.978}]}:{})}]}>
-    {simple?
-      <Label style={{fontSize:16,lineHeight:22,fontWeight:'500',includeFontPadding:false,
-        opacity:active?0:1,color:filled?'#FFFFFF':'#171819'}}>{children||label}</Label>:children}
+    style={({pressed})=>[{minHeight:44,paddingHorizontal:16,paddingVertical:10,flexDirection:'row',alignItems:'center',
+      justifyContent:'center',borderRadius:TAKU.radiusPill,backgroundColor:surface},style,
+      pressed&&!disabled&&{opacity:.80,...(turn?.motion?{transform:[{scale:.98}]}:{})}]}>
+    {simple?<>
+      {filled&&!active?<SparkleGlyph color={TAKU.textOnPrimary}/>:null}
+      <Label style={{fontFamily:fontFor(text,'medium'),fontSize:15,lineHeight:22,fontWeight:'500',includeFontPadding:false,
+        opacity:active?0:1,color:filled?TAKU.textOnPrimary:TAKU.ink}}>{text}</Label>
+    </>:children}
     {active?<TapFeedback face={token.face} simple={simple} filled={filled} motion={turn.motion}/>:null}
   </Tap></ActionRegion.Provider>;
 }
@@ -231,14 +242,14 @@ function TurnRail({loading,failed,motion}) {
   return <Animated.View pointerEvents="none" accessibilityRole={loading?'progressbar':undefined}
     accessible={!!loading} accessibilityLabel={loading?'正在生成':undefined}
     onLayout={e=>setWidth(e.nativeEvent.layout.width)}
-    style={{position:'absolute',height:3,left:22,right:22,bottom:5,opacity,
-      backgroundColor:'#E8E9EA',overflow:'hidden',borderRadius:2}}>
-    {width>0?<Animated.View style={{height:3,borderRadius:2,backgroundColor:'#141516',
+    style={{position:'absolute',height:2.5,left:18,right:18,bottom:0,opacity,
+      backgroundColor:TAKU.fillInset,overflow:'hidden',borderRadius:2}}>
+    {width>0?<Animated.View style={{height:2.5,borderRadius:2,backgroundColor:TAKU.brand,
       transform:[{translateX:fill.interpolate({inputRange:[0,1],outputRange:[-width,0]})}]}}/>:null}
   </Animated.View>;
 }
 // Scrub is a horizontal gesture surface. Its caller may draw the entire
-// control; omitting children opts into the ordinary numeric range control.
+// control; omitting children opts into Taku's RangeScale tick-bar numeric control.
 function Scrub({label,value,onChange,min=0,max=1,step,style,children}) {
   const turn=React.useContext(TurnContext);
   const pinMeta=React.useContext(PinMetaContext);
@@ -250,7 +261,8 @@ function Scrub({label,value,onChange,min=0,max=1,step,style,children}) {
   const disabled=!!(turn?.locked&&!turn.regional)||!Number.isFinite(span)||span<=0;
   const clamp=x=>Math.max(0,Math.min(1,x));
   const ratio=disabled?0:clamp((value-min)/span);
-  const position=(ratio*100)+'%';
+  const ticks=29;
+  const activeTick=Math.round(ratio*(ticks-1));
   const increment=step>0?step:span/20;
   function update(v){
     if(disabled||!Number.isFinite(v))return;
@@ -258,7 +270,7 @@ function Scrub({label,value,onChange,min=0,max=1,step,style,children}) {
     onChange(Number(Math.max(min,Math.min(max,next)).toFixed(8)));
   }
   function change(event){
-    const pad=children==null?11:0;
+    const pad=children==null?6:0;
     if(width.current>2*pad)update(min+span*clamp((event.nativeEvent.locationX-pad)/(width.current-2*pad)));
   }
   return <DragRegion style={[style,{minHeight:48}]} accessible accessibilityRole="adjustable"
@@ -273,23 +285,33 @@ function Scrub({label,value,onChange,min=0,max=1,step,style,children}) {
     onStartShouldSetResponder={()=>!disabled}
     onResponderGrant={change} onResponderMove={change} onResponderRelease={change}
     onResponderTerminationRequest={()=>false}>
-    <View pointerEvents="none">{children??<View style={{height:64,paddingHorizontal:11}}>
-      <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',
-        marginHorizontal:turn?.regional ? -11 : 0}}>
-        <Label style={{fontSize:14,color:'#364142',fontWeight:'600'}}>{label}</Label>
-        <Label style={{fontSize:16,color:'#111A1D',fontWeight:'700',fontVariant:['tabular-nums']}}>{value}</Label>
+    <View pointerEvents="none">{children??<View style={{paddingVertical:0,gap:4}}>
+      <View style={{flexDirection:'row',alignItems:'baseline',justifyContent:'space-between'}}>
+        <Label style={{fontFamily:fontFor(label,'medium'),fontSize:13,lineHeight:17,color:TAKU.textTertiary,fontWeight:'500',includeFontPadding:false}}>{label}</Label>
+        <Label style={{fontFamily:'TakuDisplay',fontSize:17,lineHeight:21,color:TAKU.ink,fontWeight:'500',fontVariant:['tabular-nums'],includeFontPadding:false}}>{value}</Label>
       </View>
-      <View style={{height:4,borderRadius:2,backgroundColor:'#DFE4E6',marginTop:16}}>
-        <View style={{width:position,backgroundColor:'#182422',height:4,borderRadius:2}}/>
-        <View style={{position:'absolute',left:position,top:-10,marginLeft:-12,width:24,height:24,
-          borderRadius:12,borderWidth:2,borderColor:'#FFFFFF',backgroundColor:'#182422'}}/>
+      <View style={{height:18,flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:2}}>
+        {Array.from({length:ticks},(_,i)=>{
+          const isMarker=i===activeTick;
+          const filled=i<activeTick;
+          return <View key={i} style={{
+            width:isMarker?3.5:2,
+            height:isMarker?18:11,
+            borderRadius:2,
+            backgroundColor:isMarker?TAKU.brand:filled?TAKU.ink:TAKU.tickInactive,
+          }}/>;
+        })}
+      </View>
+      <View style={{flexDirection:'row',justifyContent:'space-between'}}>
+        <Text style={{fontFamily:'TakuDisplay',fontSize:11,lineHeight:13,color:TAKU.textQuaternary,fontVariant:['tabular-nums'],includeFontPadding:false}}>{min}</Text>
+        <Text style={{fontFamily:'TakuDisplay',fontSize:11,lineHeight:13,color:TAKU.textQuaternary,fontVariant:['tabular-nums'],includeFontPadding:false}}>{max}</Text>
       </View>
     </View>}</View>
   </DragRegion>;
 }
 const Plot=createPlot({Text:Label,Frame:observed(View,'plot')});
 const Candles=createCandles({Frame:observed(View,'candles')});
-const components={Next,Scrub,Plot,Candles,...controls,...readouts,...createDiscovery(observedNodes),
+const components={Next,Scrub,Plot,Candles,...controls,...readouts,...createPanelKit(observedNodes),...createDiscovery(observedNodes),
   ...createTools(observedNodes,controls,readouts)};
 for (const name of Object.keys(catalog)) {
   if(!components[name])throw new Error('Missing floating component: '+name);
@@ -307,16 +329,16 @@ function load(factory){
   factory(React,id=>libraries[id],exports);
   return exports.default;
 }
-const shell={width:'100%',flexShrink:0,backgroundColor:'#FFFFFF',borderRadius:28,overflow:'hidden'};
+const shell={width:'100%',flexShrink:0,backgroundColor:TAKU.surface,borderRadius:TAKU.radiusCard,borderWidth:1,borderColor:TAKU.separator,overflow:'hidden'};
 // Android chooses the free space once, relative to the pressed annotation.
 // Keep the outer frame and first row stable as streaming adds more sections.
 function frameStyle(_single) {
   const limit=store.viewport?.();
   const height=Number.isFinite(limit)&&limit>0?limit:500;
-  return {minHeight:64,maxHeight:height};
+  return {minHeight:56,maxHeight:height};
 }
-const controlGap=10;
-const cardFlow={paddingTop:2,paddingBottom:10,rowGap:10};
+const controlGap=8;
+const cardFlow={paddingTop:8,paddingBottom:8,rowGap:8};
 function hasSlider(node){
   return node?.type===Scrub || (node?.type===View&&React.Children.toArray(node.props.children).some(hasSlider));
 }
@@ -335,6 +357,14 @@ function Body({shown=true,children}){
     <ScrollOrigin.Provider value={offset}>{children}</ScrollOrigin.Provider>
   </ScrollView>;
 }
+function DotMark(){
+  return <View style={{width:14,height:14,flexDirection:'row',flexWrap:'wrap',gap:3,alignItems:'center',justifyContent:'center',marginRight:8}}>
+    <View style={{width:4.5,height:4.5,borderRadius:2.25,backgroundColor:TAKU.ink}}/>
+    <View style={{width:4.5,height:4.5,borderRadius:2.25,backgroundColor:TAKU.brand}}/>
+    <View style={{width:4.5,height:4.5,borderRadius:2.25,backgroundColor:TAKU.ink,opacity:0.48}}/>
+    <View style={{width:4.5,height:4.5,borderRadius:2.25,backgroundColor:TAKU.ink}}/>
+  </View>;
+}
 function PinGlyph({color}){
   return <View style={{width:16,height:16,alignItems:'center',justifyContent:'center',transform:[{rotate:'35deg'}]}}>
     <View style={{width:9,height:2,borderRadius:1,backgroundColor:color}}/>
@@ -343,22 +373,24 @@ function PinGlyph({color}){
   </View>;
 }
 function Header({title,pending=false,pinned=false,onPin,children}){
-  return <View style={{height:64,paddingLeft:22,paddingRight:10,flexDirection:'row',alignItems:'center',flexShrink:0}}>
-    <Text numberOfLines={1} style={{flexShrink:1,fontSize:17,fontWeight:'500',includeFontPadding:false,color:'#171717'}}>{title}</Text>
+  return <View style={{height:56,paddingLeft:18,paddingRight:10,flexDirection:'row',alignItems:'center',flexShrink:0,
+    borderBottomWidth:1,borderBottomColor:TAKU.fillInset}}>
+    <DotMark/>
+    <Text numberOfLines={1} style={{flexShrink:1,fontFamily:fontFor(title,'medium'),fontSize:15,fontWeight:'500',includeFontPadding:false,color:TAKU.ink}}>{title}</Text>
     <View style={{flex:1}}/>
-    {pending?<ActivityIndicator size={16} color="#646468" accessibilityLabel="正在生成" style={{marginRight:4}}/>:null}
+    {pending?<ActivityIndicator size={16} color={TAKU.textTertiary} accessibilityLabel="正在生成" style={{marginRight:4}}/>:null}
     {onPin?<Tap accessibilityLabel={pinned?'已固定到桌面':'固定到桌面'} accessibilityRole="button"
       accessibilityState={{selected:pinned}} onPress={onPin}
-      style={({pressed})=>[{height:48,width:44,alignItems:'center',justifyContent:'center'},pressed&&{opacity:.7,transform:[{scale:.94}]}]}>
+      style={({pressed})=>[{height:48,width:42,alignItems:'center',justifyContent:'center'},pressed&&{opacity:.72,transform:[{scale:.94}]}]}>
       <View style={{width:32,height:32,alignItems:'center',justifyContent:'center',borderRadius:16,
-        backgroundColor:pinned?'#171717':'#F2F2F2'}}>
-        <PinGlyph color={pinned?'#FFFFFF':'#222222'}/>
+        backgroundColor:pinned?TAKU.brand:TAKU.fillInset}}>
+        <PinGlyph color={pinned?TAKU.textOnPrimary:TAKU.ink}/>
       </View>
     </Tap>:null}
     <Tap accessibilityLabel="关闭浮层" accessibilityRole="button" onPress={()=>store.close()}
-      style={{height:48,width:44,alignItems:'center',justifyContent:'center'}}>
-      <View style={{width:32,height:32,alignItems:'center',justifyContent:'center',borderRadius:16,backgroundColor:'#F2F2F2'}}>
-        <Text style={{fontSize:22,includeFontPadding:false,color:'#222'}}>×</Text>
+      style={{height:48,width:42,alignItems:'center',justifyContent:'center'}}>
+      <View style={{width:32,height:32,alignItems:'center',justifyContent:'center',borderRadius:16,backgroundColor:TAKU.fillInset}}>
+        <Text style={{fontSize:20,includeFontPadding:false,color:TAKU.ink}}>×</Text>
       </View>
     </Tap>
     {children}
@@ -537,8 +569,8 @@ function RegionalCard({part,shown,turnValue,failed,samples,interactiveTurns,star
             {samples?'剩余内容未能加载':'未能加载此工具'}
           </Label>:null}
         </Body>
-        {footer.length?<View style={{flexShrink:0,paddingTop:10,paddingBottom:16,backgroundColor:'#FFFFFF',
-          borderTopWidth:1,borderTopColor:'#F0F0F2'}}>
+        {footer.length?<View style={{flexShrink:0,paddingTop:8,paddingBottom:12,backgroundColor:TAKU.surface,
+          borderTopWidth:1,borderTopColor:TAKU.separator}}>
           {footer.map(([key,render])=><Region key={key} render={render} data={data} afterFirst={false}/>)}
         </View>:null}
       </TurnContext.Provider>
@@ -657,7 +689,9 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
       }
       const live=livePinData.current[slot]||{};
       const ignore=new Set(['关闭浮层','收起浮层','固定到桌面','已固定到桌面']);
-      const sorted=latestItems.filter(it=>it.type==='text'&&it.label&&!ignore.has(it.label))
+      const sliders=latestItems.filter(it=>it.type==='slider');
+      const inSlider=it=>sliders.some(s=>it.x+it.w/2>=s.x&&it.x+it.w/2<=s.x+s.w&&it.y+it.h/2>=s.y&&it.y+it.h/2<=s.y+s.h);
+      const sorted=latestItems.filter(it=>it.type==='text'&&it.label&&!ignore.has(it.label)&&!inSlider(it))
         .sort((a,b)=>a.y-b.y||a.x-b.x);
       const nextBtn=latestItems.find(it=>it.type==='button'&&!ignore.has(it.label));
       const previewTexts=[];

@@ -134,7 +134,7 @@ export function createPlot({Text, Frame=View}) {
     </>;
   });
   return function Plot({fn,mark,xmin=-2,xmax=2,ymin=-4,ymax=4,height,grid=false,
-    ticks=false,axes=true,color,accent='#E54A32',background='#FFFFFF'}) {
+    ticks=false,axes=true,color,accent='#FF5A1F',background='#FFFFFF'}) {
     const [width,setWidth]=React.useState(0);
     const [measuredHeight,setMeasuredHeight]=React.useState(0);
     const measure=React.useCallback(e=>{
@@ -149,7 +149,7 @@ export function createPlot({Text, Frame=View}) {
     const data=box && typeof fn==='function' ? trace(box,fn,mark) : null;
     const rgb=/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(background);
     const dark=!!rgb && (.299*parseInt(rgb[1],16)+.587*parseInt(rgb[2],16)+.114*parseInt(rgb[3],16)<135);
-    const stroke=color || (dark?'#FFFFFF':'#19202B');
+    const stroke=color || (dark?'#FFFFFF':'#1B1B1B');
     const point=data?.point;
     return <Frame pointerEvents="none" onLayout={measure}
       accessibilityValue={point?{text:JSON.stringify([point.x,point.y])}:undefined}

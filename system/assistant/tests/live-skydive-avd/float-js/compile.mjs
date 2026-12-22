@@ -162,7 +162,7 @@ function compile(input){
       const spec=Object.hasOwn(catalog,name)?catalog[name]:null;
       if(spec)components.add(name);
       if(state&&name==='Next'&&repeatsSelection(node,state))repeated=true;
-      if(turnMode && (name==='Pressable'||(spec&&!['Next','Scrub','Plot','Candles'].includes(name))))unboundAction=true;
+      if(turnMode && (name==='Pressable'||(spec&&!['Next','Scrub','Plot','Candles','StatTile','RangeMeter','SegmentBar','StatusTag','InfoRow','MetricValue','DataRow','ProgressTrack'].includes(name))))unboundAction=true;
       if(spec?.local)interactive=true;
       const actions=spec?Object.keys(spec.props).filter(key=>/^on[A-Z]/.test(key)).map(k=>k.replace(/\?$/,'')):
         name==='Pressable'?['onPress']:[];

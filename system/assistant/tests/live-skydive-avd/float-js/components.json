@@ -14,5 +14,10 @@
   "DataRow": {"props": {"label": "string", "value": "string|number", "detail?": "string", "accent?": "string"}, "hint": "清晰左右对齐的明细，60dp"},
   "ScoreBoard": {"props": {"leftLabel": "string", "rightLabel": "string", "left": "number", "right": "number", "onPressLeft": "()=>void", "onPressRight": "()=>void", "detail?": "string", "leftColor?": "string", "rightColor?": "string"}, "hint": "双方独立可点，显示两个数与对比图。动态结论用 detail 传入。约195dp"},
   "FlipCard": {"props": {"front": "string", "back": "string", "flipped?": "boolean", "onPress?": "()=>void", "detail?": "string"}, "hint": "两面内容，只支持单个对象，多个对象用 CardDeck。约210dp", "local": true},
-  "ProgressTrack": {"props": {"value": "number", "total": "number"}, "hint": "按实际进度绘制细条"}
+  "ProgressTrack": {"props": {"value": "number", "total": "number"}, "hint": "按实际进度绘制细条"},
+  "StatTile": {"props": {"label": "string", "value": "string|number", "unit?": "string", "detail?": "string", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'|'solid'"}, "hint": "Taku 浅灰内嵌指标卡，适合 2-3 列横向并排"},
+  "RangeMeter": {"props": {"value": "number", "min?": "number", "max?": "number", "label?": "string", "status?": "string", "note?": "string", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'"}, "hint": "Taku 刻度条仪表，展示区间定位与当前状态"},
+  "SegmentBar": {"props": {"segments": "{label?:string, value:number, color?:string}[]", "height?": "number", "legend?": "boolean"}, "hint": "Taku 分段比例条与圆点图例，展示占比拆分"},
+  "StatusTag": {"props": {"label": "string", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'|'solid'"}, "hint": "Taku 轻量状态标签"},
+  "InfoRow": {"props": {"label": "string", "value": "string|number", "detail?": "string", "highlight?": "boolean", "tone?": "'neutral'|'brand'|'positive'|'warning'|'critical'", "divider?": "boolean"}, "hint": "Taku 紧凑明细行，highlight=true 为 24% 绿底推荐态"}
 }

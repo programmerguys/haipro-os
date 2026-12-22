@@ -442,7 +442,7 @@ function buildSystemGuide(actionViews) {
 function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, spec) {
   if (nextTurn === 1) {
     if (spec.actionViews) {
-      return `${spec.request}\n严格输出三行：input: 顶部 View 含简短实时 Text 标题数值和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />；work: 独立主视觉 View（自适应高度，不要写死固定 height 或 maxHeight，高对比背景，padding:14, gap:10，文字绝不重叠，列表/日志按自然纵向排布）；q: 单个 <Next label="一个操作" /> 按钮。所有动态值必须直接引用 ui.p。`;
+      return `${spec.request}\n严格输出三行：input: 顶部透明 View 含简短实时 Text 标题数值（不用·或—分隔）和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />；work: 干净通透的主视觉 View（不要套任何深色/黑色/彩色整块底板，保持与白底卡片融合；默认紧凑控制在约 180-230dp（最多 2-3 个精炼信息块）让整卡一屏完整显示不裁切、禁止堆砌长段文字，不写死固定 height/maxHeight；善用 rgba(0,0,0,0.06) 12dp 浅灰内嵌块、rgba(0,0,0,0.08) 细分割线、克制单点强调色 #FF5A1F 及内置 StatTile/RangeMeter/SegmentBar/InfoRow/StatusTag 组件，也可自由用 View/Text 构图）；q: 单个 <Next label="一个操作" /> 按钮。所有动态值必须直接引用 ui.p。`;
     }
     return spec.request.replace(/\[\[.*?\]\]/, 'ui.ohlc（已绑定）');
   }
@@ -458,7 +458,7 @@ function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, 
     asked: historyLabels.slice(1),
   };
   const extra = spec.actionViews
-    ? '只输出变动的 work 和 q 区域，不要输出 input，保持滑杆实时值 ui.p 不变。'
+    ? '只输出变动的 work 和 q 区域，不要输出 input，保持滑杆实时值 ui.p 不变；work 继续保持白底通透无整块彩底、一屏紧凑构图（180-260dp）。'
     : '只输出变动的区域，先回答，再给新问题。';
   return `${JSON.stringify(payload)}\n${extra}`;
 }
@@ -775,7 +775,7 @@ function normalizeWidgetBody(body) {
   if (y > 1) y = y / screenH;
   x = Math.min(0.92, Math.max(0.08, x));
   y = Math.min(0.86, Math.max(0.14, y));
-  const bg = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#171717';
+  const bg = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#1B1B1B';
   const fg = /^#[0-9a-fA-F]{6}$/.test(body.fg || '') ? body.fg : '#FFFFFF';
   const shape = body.shape === 'rounded' ? 'rounded' : 'pill';
   const isShortCase =

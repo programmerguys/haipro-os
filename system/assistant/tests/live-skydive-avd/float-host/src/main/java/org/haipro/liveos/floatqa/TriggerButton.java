@@ -20,7 +20,7 @@ final class TriggerButton extends AppCompatTextView {
     final String label;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final int INK = 0xff171717;
+    private static final int INK = 0xff1b1b1b;
     private final float density;
     private final LayerHandle.Mark mark;
     private final boolean group;

@@ -690,7 +690,7 @@ public final class FloatService extends Service {
         root = new TouchFrame(display);
         root.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View v, Outline out) {
-                out.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(28));
+                out.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(24));
             }
         });
         root.setClipToOutline(true);

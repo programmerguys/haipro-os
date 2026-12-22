@@ -139,7 +139,7 @@ async function setup(t,{withEvents=false,geometry=false}={}){
   }
   await page.evaluate(installHost,{withEvents,geometry});
   await page.evaluate(x=>{modules['./components.json']=x},JSON.parse(read(path.join(__dirname,'components.json'))));
-  for(const part of ['plot','candles','controls','readouts','transitions','tools','discovery']){
+  for(const part of ['plot','candles','controls','readouts','panel-kit','transitions','tools','discovery']){
     const source=read(path.join(__dirname,part+'.js'));
     const content=ts.transpileModule(source,{fileName:part+'.jsx',compilerOptions:{
       jsx:ts.JsxEmit.React,esModuleInterop:true,target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS,

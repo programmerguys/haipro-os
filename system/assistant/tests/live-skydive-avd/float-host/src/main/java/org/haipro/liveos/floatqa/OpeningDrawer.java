@@ -32,31 +32,32 @@ final class OpeningDrawer extends FrameLayout {
         setWillNotDraw(false);
         GradientDrawable panel = new GradientDrawable();
         panel.setColor(Color.WHITE);
-        panel.setCornerRadius(dp(28));
+        panel.setCornerRadius(dp(24));
+        panel.setStroke(Math.max(1, Math.round(density)), 0x14000000);
         setBackground(panel);
 
-        heading = text(title, 17, 0xff171717);
+        heading = text(title, 15, 0xff1b1b1b);
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         heading.setStateDescription("正在生成");
         LayoutParams h = new LayoutParams(-1, dp(48), Gravity.TOP);
-        h.setMarginStart(dp(22));
-        h.setMarginEnd(dp(68));
-        h.topMargin = dp(8);
+        h.setMarginStart(dp(18));
+        h.setMarginEnd(dp(64));
+        h.topMargin = dp(4);
         addView(heading, h);
 
-        TextView dismiss = text("×", 22, 0xff222222);
+        TextView dismiss = text("×", 20, 0xff1b1b1b);
         dismiss.setContentDescription("关闭");
         dismiss.setOnClickListener(v -> close.run());
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(0xfff2f2f2);
+        circle.setColor(0x0f000000);
         RippleDrawable ripple = new RippleDrawable(ColorStateList.valueOf(0x18000000), circle, null);
         dismiss.setBackground(new InsetDrawable(ripple, dp(8)));
         LayoutParams x = new LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END);
-        x.setMarginEnd(dp(12));
-        x.topMargin = dp(8);
+        x.setMarginEnd(dp(10));
+        x.topMargin = dp(4);
         addView(dismiss, x);
 
         paint.setStyle(Paint.Style.STROKE);
@@ -87,9 +88,9 @@ final class OpeningDrawer extends FrameLayout {
         boolean motion = ValueAnimator.areAnimatorsEnabled();
         float spin = motion ? ((SystemClock.uptimeMillis() - start) % 900) * .4f : 0;
         float x = getWidth() * .5f, y = (getHeight()+dp(32)) * .5f, r = dp(11);
-        paint.setColor(0xffe8e8e8);
+        paint.setColor(0x14000000);
         canvas.drawCircle(x, y, r, paint);
-        paint.setColor(0xff202020);
+        paint.setColor(0xffff5a1f);
         canvas.drawArc(x-r, y-r, x+r, y+r, spin - 90, 95, false, paint);
         if (motion) postInvalidateOnAnimation();
     }

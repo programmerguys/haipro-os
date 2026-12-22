@@ -155,12 +155,17 @@ def main() -> int:
         '    }\n'
         '  }',
     )
-    replace_once(
+    replace_any(
         home_screen,
+        [
+            '                  page == PAGE_HOME -> HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)\n'
+            '                  controller.isPanelsPage(page) -> org.agentos.agent.home.panels.HomePanelBoardPage(controller, topInset, bottomInset)\n'
+            '                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)',
+            '                  page == PAGE_HOME -> HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)\n'
+            '                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)',
+        ],
         '                  page == PAGE_HOME -> HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)\n'
-        '                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)',
-        '                  page == PAGE_HOME -> HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)\n'
-        '                  controller.isPanelsPage(page) -> org.agentos.agent.home.panels.HomePanelBoardPage(controller, topInset, bottomInset)\n'
+        '                  controller.isPanelsPage(page) -> org.agentos.agent.home.panels.HomePanelBoardPage(controller, backdrop, topInset, bottomInset)\n'
         '                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)',
     )
 
@@ -466,24 +471,36 @@ def main() -> int:
         '    <domain includeSubdomains="false">192.168.1.4</domain>',
     )
 
-    # 8. Bump versionCode -> 37 and versionName -> 0.5.23-widget2
+    # 8. Bump versionCode -> 38 and versionName -> 0.5.23-widget3
     app_json = agent_app / 'app.json'
-    app_json_text = app_json.read_text(encoding='utf-8')
-    if '"version": "0.5.23-widget1",' in app_json_text:
-        replace_once(app_json, '    "version": "0.5.23-widget1",\n', '    "version": "0.5.23-widget2",\n')
-    else:
-        replace_once(app_json, '    "version": "0.5.23",\n', '    "version": "0.5.23-widget2",\n')
-    app_json_text = app_json.read_text(encoding='utf-8')
-    if '"versionCode": 36,' in app_json_text:
-        replace_once(app_json, '      "versionCode": 36,\n', '      "versionCode": 37,\n')
-    else:
-        replace_once(app_json, '      "versionCode": 35,\n', '      "versionCode": 37,\n')
+    replace_any(
+        app_json,
+        [
+            '    "version": "0.5.23-widget2",\n',
+            '    "version": "0.5.23-widget1",\n',
+            '    "version": "0.5.23",\n',
+        ],
+        '    "version": "0.5.23-widget3",\n',
+    )
+    replace_any(
+        app_json,
+        [
+            '      "versionCode": 37,\n',
+            '      "versionCode": 36,\n',
+            '      "versionCode": 35,\n',
+        ],
+        '      "versionCode": 38,\n',
+    )
     app_gradle = agent_app / 'android/app/build.gradle'
     if app_gradle.is_file():
-        replace_once(
+        replace_any(
             app_gradle,
-            '        versionCode 36\n        versionName "0.5.23-widget1"',
-            '        versionCode 37\n        versionName "0.5.23-widget2"',
+            [
+                '        versionCode 37\n        versionName "0.5.23-widget2"',
+                '        versionCode 36\n        versionName "0.5.23-widget1"',
+                '        versionCode 35\n        versionName "0.5.23"',
+            ],
+            '        versionCode 38\n        versionName "0.5.23-widget3"',
         )
 
     print('[done] All Skydive widget patches applied.')
