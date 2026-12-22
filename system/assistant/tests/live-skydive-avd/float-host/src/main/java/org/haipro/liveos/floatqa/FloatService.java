@@ -12,6 +12,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Outline;
@@ -35,6 +36,9 @@ import android.view.WindowManager;
 import android.view.WindowManager.LayoutParams;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.Toast;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import com.facebook.react.bridge.JSBundleLoader;
 import com.facebook.react.bridge.JSBundleLoaderDelegate;
 import com.facebook.react.interfaces.TaskInterface;
@@ -67,13 +71,13 @@ public final class FloatService extends Service {
     private FrameLayout root;
     private LayoutParams panel;
     private PhaseView phase;
-    private LayerHandle handle;
-    private View tint;
     private volatile boolean expanded = true;
     private ValueAnimator transition;
-    private int handleY;
     private final List<ButtonPlacement.Box> targets = new ArrayList<>();
     private final List<TriggerButton> buttons = new ArrayList<>();
+    private final List<JSONObject> widgetMeta = new ArrayList<>();
+    private final ExecutorService pinIo = Executors.newSingleThreadExecutor();
+    private static final Uri PINNED_PANELS_URI = Uri.parse("content://org.agentos.agent.pinned-panels");
     private boolean multiple;
     private boolean interactiveTurns;
     private boolean pendingEntryReady;
@@ -116,7 +120,7 @@ public final class FloatService extends Service {
         notifications.createNotificationChannel(new NotificationChannel("float", "短时悬浮实验",
                 NotificationManager.IMPORTANCE_LOW));
         startForeground(1, new Notification.Builder(this, "float")
-            .setContentTitle("LiveOS · 悬浮工具").setContentText("点击胶囊展开可交互卡片")
+            .setContentTitle("LiveOS · 悬浮工具").setContentText("点击胶囊打开可交互卡片")
             .setSmallIcon(android.R.drawable.ic_dialog_info).setOngoing(true).build());
         clear("fast-socket", "generation-mode", "selections.json", "layer.json", "buttons.json", "selection.json", "first-open.json",
               "trigger", "button.json", "open.json", "split.js", "split-ready", "active-split.js",
@@ -235,7 +239,7 @@ public final class FloatService extends Service {
             return;
         }
         try {
-            if (app.file("trigger").length() > 4096) throw new IOException("SIZE");
+            if (app.file("trigger").length() > 16384) throw new IOException("SIZE");
             String json = new String(Files.readAllBytes(app.file("trigger").toPath()), StandardCharsets.UTF_8);
             JSONObject spec = new JSONObject(json);
             multiple = spec.has("widgets");
@@ -244,16 +248,24 @@ public final class FloatService extends Service {
             }
             JSONArray items = multiple ? spec.getJSONArray("widgets") : new JSONArray().put(spec);
             if (items.length() < 1 || items.length() > 4) throw new JSONException("COUNT");
+            widgetMeta.clear();
             for (int i = 0; i < items.length(); i++) {
-                TriggerButton candidate = new TriggerButton(display, items.getJSONObject(i), multiple);
+                JSONObject item = items.getJSONObject(i);
+                TriggerButton candidate = new TriggerButton(display, item, multiple);
                 candidate.setOnClickListener(v -> open(candidate));
                 buttons.add(candidate);
+                JSONObject meta = new JSONObject();
+                meta.put("id", item.optString("id", ""));
+                meta.put("sessionId", item.optString("sessionId", ""));
+                meta.put("label", candidate.label);
+                meta.put("request", item.optString("request", ""));
+                meta.put("actionViews", item.optBoolean("actionViews", true));
+                widgetMeta.add(meta);
             }
             clear("error");
-            attachLayer();
             placeButtons();
             anchorPanel(0);
-            animateLayer(true);
+            showButtons();
         } catch (JSONException | IOException | IllegalArgumentException e) {
             app.write("error", "REJECTED_TRIGGER");
             shutdown("REJECTED_TRIGGER");
@@ -262,71 +274,27 @@ public final class FloatService extends Service {
         }
     }
 
-    // This handle controls the annotation session only. It never opens a tool,
-    // and never starts a voice session or dispatches an intent.
-    private void attachLayer() {
-        var metrics = windows.getMaximumWindowMetrics();
-        Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
-                WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
-        // Keep the UI underneath visible and scrollable. This layer is visual only.
-        tint = new View(display);
-        tint.setBackgroundColor(0xff111114);
-        LayoutParams veil = new LayoutParams(-1, -1, TYPE, FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT);
-        veil.alpha = .105f;
-        veil.setTitle("LiveFloatTint");
-        veil.setFitInsetsTypes(0);
-        windows.addView(tint, veil);
-        handle = new LayerHandle(display, buttons.size());
-        handle.expanded(true);
-        handle.setOnClickListener(v -> {
-            if (transition != null || stopped) return;
-            if (expanded && multiple && panel != null && selection >= 0) dismiss();
-            animateLayer(!expanded);
-        });
-        LayoutParams h = new LayoutParams(dp(148), dp(48), TYPE, FLAGS, PixelFormat.TRANSLUCENT);
-        h.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        h.y = safe.top;
-        handleY = h.y + h.height / 2;
-        h.setFitInsetsTypes(0);
-        h.setTitle("LiveFloatLayers");
-        windows.addView(handle, h);
-    }
-
-    private void animateLayer(boolean open) {
-        expanded = open;
-        handle.expanded(open);
-        if (!multiple) {
-            // An already opened single tool can be restored without a second click receipt.
-            if (panel != null) {
-                panel.alpha = open ? 1 : 0;
-                panel.flags = open ? FLAGS : FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
-                windows.updateViewLayout(root, panel);
-            }
-        }
-        tint.setVisibility(open ? View.VISIBLE : View.GONE);
+    private void showButtons() {
+        expanded = true;
         for (TriggerButton button : buttons) {
             button.setVisibility(View.VISIBLE);
             button.setEnabled(false);
         }
-        transition = ValueAnimator.ofFloat(open ? 0 : 1, open ? 1 : 0);
-        transition.setDuration(buttons.isEmpty() ? 0 : open ? 310 : 205);
-        transition.setInterpolator(new android.view.animation.LinearInterpolator());
-        int center = windows.getMaximumWindowMetrics().getBounds().width()/2;
+        transition = ValueAnimator.ofFloat(0f, 1f);
+        transition.setDuration(buttons.isEmpty() ? 0 : 180);
+        transition.setInterpolator(new android.view.animation.DecelerateInterpolator());
         transition.addUpdateListener(a -> {
             if (stopped) return;
             float progress = (float)a.getAnimatedValue();
             for (int i = 0; i < buttons.size(); i++) {
                 TriggerButton b = buttons.get(i);
                 ButtonPlacement.Box to = targets.get(i);
-                float delay = i * .05f;
-                float t = Math.min(1f, Math.max(0f, (progress-delay)/(1f-delay)));
-                float f = 1f-(1f-t)*(1f-t)*(1f-t);
                 LayoutParams w = (LayoutParams)b.getLayoutParams();
-                w.x = Math.round(to.x()*f + (center-w.width/2f)*(1-f));
-                w.y = Math.round(to.y()*f + (handleY-w.height/2f)*(1-f));
-                w.alpha = Math.min(1f, t*3.6f);
+                w.x = to.x();
+                w.y = to.y();
+                w.alpha = progress;
                 w.flags = FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
-                if (b.isAttachedToWindow()) windows.updateViewLayout(b,w);
+                if (b.isAttachedToWindow()) windows.updateViewLayout(b, w);
             }
         });
         transition.addListener(new AnimatorListenerAdapter() {
@@ -334,21 +302,14 @@ public final class FloatService extends Service {
                 transition = null;
                 if (stopped) return;
                 for (TriggerButton b : buttons) {
-                    b.setVisibility(open ? View.VISIBLE : View.GONE);
-                    b.setEnabled(open);
+                    b.setVisibility(View.VISIBLE);
+                    b.setEnabled(true);
                     LayoutParams w = (LayoutParams)b.getLayoutParams();
-                    w.flags = open ? FLAGS : FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
-                    windows.updateViewLayout(b,w);
+                    w.alpha = 1f;
+                    w.flags = FLAGS;
+                    if (b.isAttachedToWindow()) windows.updateViewLayout(b, w);
                 }
-                if (open && !buttons.isEmpty()) scheduleButtonReceipt();
-                if (!open) clear("buttons.json", "button.json");
-                handle.postOnAnimation(() -> {
-                    if (stopped || handle == null || !handle.isAttachedToWindow()) return;
-                    int[] xy = new int[2];
-                    handle.getLocationOnScreen(xy);
-                    app.write("layer.json", "{" + clock() + ",\"expanded\":" + expanded
-                            + ",\"x\":" + (xy[0]+handle.getWidth()/2) + ",\"y\":" + (xy[1]+handle.getHeight()/2) + "}");
-                });
+                if (!buttons.isEmpty()) scheduleButtonReceipt();
             }
         });
         transition.start();
@@ -361,7 +322,7 @@ public final class FloatService extends Service {
         Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
         int left = safe.left + dp(12), right = screen.width() - safe.right - dp(12);
-        int top = (handle == null ? safe.top : handleY + dp(24)) + dp(8), gap = dp(6), h = dp(48);
+        int top = safe.top + dp(8), gap = dp(6), h = dp(48);
         int bottom = screen.height() - safe.bottom - dp(8);
         int columns = Math.min(buttons.size(), 2);
         int cellWidth = (right - left - (columns - 1) * gap) / columns;
@@ -400,13 +361,15 @@ public final class FloatService extends Service {
         var metrics = windows.getMaximumWindowMetrics();
         Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
             WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-        int top = Math.max(safe.top, handleY + dp(24)) + dp(8);
+        int top = safe.top + dp(8);
         int bottom = metrics.getBounds().height() - safe.bottom - dp(8);
-        PanelPlacement placement = PanelPlacement.choose(
-            top, bottom, dp(6), dp(440), dp(128), targets, index);
-        panelTop = placement.top();
         float density = display.getResources().getDisplayMetrics().density;
-        viewportDp = Math.min(440, Math.round(placement.height() / density));
+        int safeHeightDp = Math.max(240, Math.round((bottom - top) / density));
+        int limitDp = Math.min(500, Math.max(360, (int)Math.round(safeHeightDp * 0.68)));
+        PanelPlacement placement = PanelPlacement.choose(
+            top, bottom, dp(6), dp(limitDp), dp(128), targets, index);
+        panelTop = placement.top();
+        viewportDp = Math.min(limitDp, Math.round(placement.height() / density));
         if (dp(viewportDp) > placement.height()) viewportDp--;
         panelSlot = index;
         if (panel != null) {
@@ -515,12 +478,101 @@ public final class FloatService extends Service {
     }
 
     private void dismiss() {
-        if (!multiple) { shutdown("CLOSE"); return; }
-        // Keep Fabric and the JS selection listener mounted, but release every panel touch.
-        select(-1, -1, -1);
-        panel.alpha = 0;
-        panel.flags = FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE;
-        windows.updateViewLayout(root, panel);
+        // Clear/close always destroys the card and its entry pill(s); never collapse to a capsule.
+        shutdown("CLOSE");
+    }
+
+    String meta(long id) {
+        if (!active(id)) return "{}";
+        int idx = selection >= 0 ? selection : 0;
+        if (idx >= 0 && idx < widgetMeta.size()) return widgetMeta.get(idx).toString();
+        return "{}";
+    }
+
+    boolean pin(long id, String jsonString) {
+        if (!active(id) || jsonString == null || jsonString.length() > 65536) return false;
+        final JSONObject payload;
+        try {
+            payload = new JSONObject(jsonString);
+            int idx = payload.optInt("slot", selection >= 0 ? selection : 0);
+            if (idx >= 0 && idx < widgetMeta.size()) {
+                JSONObject meta = widgetMeta.get(idx);
+                if (payload.optString("id").isEmpty() && !meta.optString("id").isEmpty()) {
+                    payload.put("id", meta.optString("id"));
+                }
+                if (payload.optString("sessionId").isEmpty() && !meta.optString("sessionId").isEmpty()) {
+                    payload.put("sessionId", meta.optString("sessionId"));
+                }
+                if (payload.optString("title").isEmpty()) {
+                    payload.put("title", meta.optString("label"));
+                }
+                if (payload.optString("request").isEmpty()) {
+                    payload.put("request", meta.optString("request"));
+                }
+                if (!payload.has("actionViews")) {
+                    payload.put("actionViews", meta.optBoolean("actionViews", true));
+                }
+            }
+            if (payload.optString("id").isEmpty()) {
+                String seed = payload.optString("title") + "|" + payload.optString("request");
+                payload.put("id", "pin-" + Integer.toHexString(seed.hashCode()));
+            }
+            if (!payload.has("pinnedAt")) {
+                payload.put("pinnedAt", System.currentTimeMillis());
+            }
+        } catch (JSONException e) {
+            return false;
+        }
+        final String encoded = payload.toString();
+        if (fast != null) {
+            fast.send("pin", clock() + ",\"payload\":" + encoded);
+        }
+        if (!pinIo.isShutdown()) {
+            pinIo.execute(() -> {
+                boolean saved = false;
+                try {
+                    var res = getContentResolver().call(PINNED_PANELS_URI, "pin", encoded, null);
+                    String raw = res == null ? null : res.getString("result");
+                    saved = raw != null && new JSONObject(raw).optBoolean("ok", false);
+                } catch (Exception ignored) { }
+                final boolean ok = saved;
+                main.post(() -> {
+                    if (!stopped) {
+                        Toast.makeText(FloatService.this,
+                            ok ? "已固定到桌面 Panel" : "已发送固定请求",
+                            Toast.LENGTH_SHORT).show();
+                    }
+                });
+            });
+        }
+        return true;
+    }
+
+    boolean unpin(long id, String cardId) {
+        if (!active(id) || cardId == null || cardId.isEmpty() || cardId.length() > 128) return false;
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("id", cardId);
+        } catch (JSONException e) {
+            return false;
+        }
+        final String encoded = payload.toString();
+        if (fast != null) {
+            fast.send("unpin", clock() + ",\"id\":" + JSONObject.quote(cardId));
+        }
+        if (!pinIo.isShutdown()) {
+            pinIo.execute(() -> {
+                try {
+                    getContentResolver().call(PINNED_PANELS_URI, "unpin", encoded, null);
+                } catch (Exception ignored) { }
+                main.post(() -> {
+                    if (!stopped) {
+                        Toast.makeText(FloatService.this, "已从桌面 Panel 取消固定", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            });
+        }
+        return true;
     }
 
     int viewport(long id) { return active(id) ? viewportDp : 0; }
@@ -650,7 +702,7 @@ public final class FloatService extends Service {
             WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
         int width = metrics.getBounds().width() - safe.left - safe.right - 2 * dp(16);
         int height = targets.isEmpty() ? dp(352) :
-                dp(targets.size() == 1 ? viewportDp : Math.min(viewportDp, 268));
+                dp(Math.min(viewportDp, 280));
         panel = new LayoutParams(width, height, TYPE,
                 show ? FLAGS : FLAGS | LayoutParams.FLAG_NOT_TOUCHABLE,
                 PixelFormat.TRANSLUCENT);
@@ -694,7 +746,7 @@ public final class FloatService extends Service {
                 // Never reflow anchored controls as the MDX document grows.
                 // Only the bottom edge of a multi-tool panel may change.
                 int max = targets.isEmpty() ? windows.getMaximumWindowMetrics().getBounds().height() - dp(112) : dp(viewportDp);
-                panel.height = targets.size() == 1 ? max : Math.min(Math.max(dp(1), dp(heightDp)), max);
+                panel.height = Math.min(Math.max(dp(120), dp(heightDp)), max);
                 if (expanded && (!multiple || selection >= 0)) {
                     panel.alpha = 1;
                     panel.flags = FLAGS;
@@ -749,7 +801,8 @@ public final class FloatService extends Service {
             JSONObject item = items.optJSONObject(i);
             if (item == null || !"button".equals(item.optString("type")) || item.optBoolean("disabled")) continue;
             String label = item.optString("label");
-            if (!label.isEmpty() && !label.equals("关闭浮层") && !label.equals("收起浮层")) return true;
+            if (!label.isEmpty() && !label.equals("关闭浮层") && !label.equals("收起浮层") &&
+                !label.equals("固定到桌面") && !label.equals("已固定到桌面")) return true;
         }
         return false;
     }
@@ -871,8 +924,7 @@ public final class FloatService extends Service {
         main.removeCallbacksAndMessages(null);
         if (registered) unregisterReceiver(screenOff);
         if (transition != null) transition.cancel();
-        remove(handle);
-        remove(tint);
+        pinIo.shutdown();
         remove(phase);
         for (TriggerButton button : buttons) remove(button);
         buttons.clear();

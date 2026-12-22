@@ -19,6 +19,19 @@ def replace_once(path: Path, old: str, new: str) -> None:
     print(f'[ok] patched: {path.name}')
 
 
+def replace_any(path: Path, olds: list[str], new: str) -> None:
+    text = path.read_text(encoding='utf-8')
+    if new in text:
+        print(f'[skip] already patched: {path.name}')
+        return
+    for old in olds:
+        if text.count(old) == 1:
+            path.write_text(text.replace(old, new, 1), encoding='utf-8')
+            print(f'[ok] patched: {path.name}')
+            return
+    raise RuntimeError(f'Expected 1 match in {path} for any candidate:\n{olds[0][:180]}')
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print('Usage: apply_widget_patch.py <skydive-build-root>', file=sys.stderr)
@@ -34,6 +47,164 @@ def main() -> int:
         print(f'[ok] copied {name}')
     shutil.copy2(HERE / 'SkydiveWidgetTest.kt', test_dir / 'SkydiveWidgetTest.kt')
     print('[ok] copied SkydiveWidgetTest.kt')
+
+    # 0. Restore Home Panels module + durable PinnedWidgets store/provider
+    taku_home = agent_app / 'modules/taku-home/android/src/main/java/org/agentos/agent/home'
+    panels_dir = taku_home / 'panels'
+    panels_dir.mkdir(parents=True, exist_ok=True)
+    for name in (
+        'PanelDirectory.kt',
+        'PanelDirectoryPages.kt',
+        'PanelNavigation.kt',
+        'PanelNavigationProvider.kt',
+        'PinnedWidgetsStore.kt',
+        'PinnedWidgetsProvider.kt',
+        'HomePanelBoardPage.kt',
+    ):
+        shutil.copy2(HERE / name, panels_dir / name)
+        print(f'[ok] copied panels/{name}')
+    for name in ('HomePanelAnchor.kt', 'HomePagerOrder.kt'):
+        shutil.copy2(HERE / name, taku_home / 'apps' / name)
+        print(f'[ok] copied apps/{name}')
+
+    # Register PanelNavigationProvider and PinnedWidgetsProvider in taku-home manifest
+    home_manifest = agent_app / 'modules/taku-home/android/src/main/AndroidManifest.xml'
+    replace_once(
+        home_manifest,
+        '    <!-- Agent access to the desktop\'s own navigation state (read-only; it never launches it). -->\n'
+        '  </application>',
+        '    <!-- Agent access to the desktop\'s own navigation state (read-only; it never launches it). -->\n'
+        '    <provider\n'
+        '      android:name="org.agentos.agent.home.panels.PanelNavigationProvider"\n'
+        '      android:authorities="org.agentos.agent.panel-navigation"\n'
+        '      android:exported="true" />\n'
+        '    <!-- Local IPC store for floating widget cards pinned to Home\'s Panels board. -->\n'
+        '    <provider\n'
+        '      android:name="org.agentos.agent.home.panels.PinnedWidgetsProvider"\n'
+        '      android:authorities="org.agentos.agent.pinned-panels"\n'
+        '      android:exported="true" />\n'
+        '  </application>',
+    )
+
+    # Wire Panels board page into HomeController
+    home_controller = taku_home / 'ui/HomeController.kt'
+    replace_once(
+        home_controller,
+        '  private val pagerOrder get() = HomePagerOrder(displayPages.size, drag.item != null && homeLayout.mode == HomeMode.PAGES)\n'
+        '  val pageCount: Int get() = pagerOrder.pageCount\n'
+        '  /** The home page shown at pager [page], or null past the last one. */\n'
+        '  fun homePageAt(page: Int): Int? = pagerOrder.homeAt(page)\n'
+        '  /** The pager page of home page [homePage]. */\n'
+        '  fun pagerPage(homePage: Int): Int = pagerOrder.homePage(homePage)\n'
+        '  /** The page\'s stable key. */\n'
+        '  fun pageKey(page: Int): String = homePageAt(page)?.let { "home:$it" } ?: "page:$page"',
+        '  val pinnedWidgets = org.agentos.agent.home.panels.PinnedWidgetsStore.get(context)\n'
+        '  val panelDirectory = org.agentos.agent.home.panels.PanelDirectory.get(context)\n'
+        '  private val pagerOrder get() = HomePagerOrder(displayPages.size, drag.item != null && homeLayout.mode == HomeMode.PAGES, panels = 1)\n'
+        '  val pageCount: Int get() = pagerOrder.pageCount\n'
+        '  /** The home page shown at pager [page], or null past the last one. */\n'
+        '  fun homePageAt(page: Int): Int? = pagerOrder.homeAt(page)\n'
+        '  /** The pager page of home page [homePage]. */\n'
+        '  fun pagerPage(homePage: Int): Int = pagerOrder.homePage(homePage)\n'
+        '  /** True when pager [page] is the restored Panels board page. */\n'
+        '  fun isPanelsPage(page: Int): Boolean = pagerOrder.panelAt(page) != null\n'
+        '  /** Pager index of the restored Panels board page. */\n'
+        '  val panelsPageIndex: Int get() = pagerOrder.panelPage(0)\n'
+        '  /** The page\'s stable key. */\n'
+        '  fun pageKey(page: Int): String = when {\n'
+        '    homePageAt(page) != null -> "home:${homePageAt(page)}"\n'
+        '    isPanelsPage(page) -> "panels"\n'
+        '    else -> "page:$page"\n'
+        '  }',
+    )
+    replace_once(
+        home_controller,
+        '  init {\n'
+        '    // The pages follow installs and uninstalls.\n'
+        '    scope.launch { catalog.apps.collect { list -> layout.sync(list); widgetHost.seedDefaults() } }',
+        '  init {\n'
+        '    // Start observing the native Assistant panel directory alongside pinned floating widgets.\n'
+        '    runCatching { panelDirectory.start() }\n'
+        '    // The pages follow installs and uninstalls.\n'
+        '    scope.launch { catalog.apps.collect { list -> layout.sync(list); widgetHost.seedDefaults() } }',
+    )
+
+    # Wire Panels board page into HomeScreen
+    home_screen = taku_home / 'ui/HomeScreen.kt'
+    replace_once(
+        home_screen,
+        '  LaunchedEffect(pager) {\n'
+        '    snapshotFlow { pager.currentPage }.collect {\n'
+        '      val page = controller.homePageAt(it)\n'
+        '      if (page != null && controller.drag.item != null) controller.drag.enter(page) else controller.drag.page = page\n'
+        '    }\n'
+        '  }',
+        '  LaunchedEffect(pager) {\n'
+        '    snapshotFlow { pager.currentPage }.collect {\n'
+        '      val page = controller.homePageAt(it)\n'
+        '      if (page != null && controller.drag.item != null) controller.drag.enter(page) else controller.drag.page = page\n'
+        '      val onPanels = controller.isPanelsPage(it)\n'
+        '      val ids = controller.pinnedWidgets.widgets.value.map { w -> w.id } + controller.panelDirectory.state.value.ids\n'
+        '      org.agentos.agent.home.panels.PanelNavigation.publish(\n'
+        '        org.agentos.agent.home.panels.PanelNavigation.Snapshot(\n'
+        '          available = ids,\n'
+        '          visible = if (onPanels) listOf("panels") else emptyList(),\n'
+        '          selectedPanelId = if (onPanels) ids.firstOrNull() ?: "panels" else null,\n'
+        '        ),\n'
+        '      )\n'
+        '    }\n'
+        '  }',
+    )
+    replace_once(
+        home_screen,
+        '                  page == PAGE_HOME -> HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)\n'
+        '                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)',
+        '                  page == PAGE_HOME -> HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)\n'
+        '                  controller.isPanelsPage(page) -> org.agentos.agent.home.panels.HomePanelBoardPage(controller, topInset, bottomInset)\n'
+        '                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)',
+    )
+
+    # Wire OPEN_PANEL navigation + foreground state into HomeActivity
+    home_activity = taku_home / 'HomeActivity.kt'
+    replace_once(
+        home_activity,
+        '  private var homeSignal by mutableIntStateOf(0)\n',
+        '  private var homeSignal by mutableIntStateOf(0)\n'
+        '  private var openPanelsSignal by mutableIntStateOf(0)\n',
+    )
+    replace_once(
+        home_activity,
+        '    if (!requestFusion(intent) && savedInstanceState == null) requestAssistant(intent)\n',
+        '    if (intent?.action == org.agentos.agent.home.panels.PanelNavigation.ACTION_OPEN_PANEL) openPanelsSignal++\n'
+        '    else if (!requestFusion(intent) && savedInstanceState == null) requestAssistant(intent)\n',
+    )
+    replace_once(
+        home_activity,
+        '      LaunchedEffect(homeSignal) {',
+        '      LaunchedEffect(openPanelsSignal) {\n'
+        '        if (openPanelsSignal == 0) return@LaunchedEffect\n'
+        '        pager.animateScrollToPage(controller.panelsPageIndex)\n'
+        '      }\n'
+        '      LaunchedEffect(homeSignal) {',
+    )
+    replace_once(
+        home_activity,
+        '    if (requestFusion(intent)) return\n',
+        '    if (requestFusion(intent)) return\n'
+        '    if (intent.action == org.agentos.agent.home.panels.PanelNavigation.ACTION_OPEN_PANEL) { resetOnResume = false; openPanelsSignal++; return }\n',
+    )
+    replace_once(
+        home_activity,
+        '    org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)\n',
+        '    org.agentos.agent.home.panels.PanelNavigation.setForeground(true)\n'
+        '    org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)\n',
+    )
+    replace_once(
+        home_activity,
+        '    org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(false)\n',
+        '    org.agentos.agent.home.panels.PanelNavigation.setForeground(false)\n'
+        '    org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(false)\n',
+    )
 
     # 1. SkydivePrompts.kt
     prompts = skydive / 'SkydivePrompts.kt'
@@ -51,129 +222,152 @@ def main() -> int:
         '            "(Xiaohongshu, WeChat, K-line, menu, pricing, comparison, calculator, etc.). x,y are image pixels (or normalized 0..1) near the relevant button/area; label is 2-6 Chinese chars; " +\n'
         '            "request describes the exact interactive slider/visual tool to build plus key numbers visible on screen. Use this whenever the user asks to put a widget/tool card on screen; do not only draw a circle or reply in text. " +\n'
         '            "After placing it, tell the user briefly to tap the black pill.\\n" +\n'
+        '            "@taku clear_widget = completely remove and dismiss the active floating widget card and its entry pill (do not collapse). Use this when the user asks to clear/close/remove the card or widget (清空/关掉/关闭/移除卡片或工具卡).\\n" +\n'
         '            "@taku look x,y = the next frames show the area around image pixels x,y enlarged in a framed box, for small text. " +',
     )
 
     # 2. SkydiveCommands.kt
     commands = skydive / 'SkydiveCommands.kt'
-    replace_once(
+    replace_any(
         commands,
-        '    /** Hand work to an agent in the background. */\n'
-        '    data class Task(\n'
-        '        val prompt: String,\n'
-        '        val route: TaskRoute = TaskRoute.PHONE,\n'
-        '    ) : ScreenCommand\n'
-        '}',
-        '    /** Hand work to an agent in the background. */\n'
-        '    data class Task(\n'
-        '        val prompt: String,\n'
-        '        val route: TaskRoute = TaskRoute.PHONE,\n'
-        '    ) : ScreenCommand\n\n'
+        [
+            '    /** Place an interactive floating MDX widget pill via the Mac mini bridge. */\n'
+            '    data class Widget(\n'
+            '        val spec: SkydiveWidgetSpec,\n'
+            '    ) : ScreenCommand\n'
+            '}',
+            '    /** Hand work to an agent in the background. */\n'
+            '    data class Task(\n'
+            '        val prompt: String,\n'
+            '        val route: TaskRoute = TaskRoute.PHONE,\n'
+            '    ) : ScreenCommand\n'
+            '}',
+        ],
         '    /** Place an interactive floating MDX widget pill via the Mac mini bridge. */\n'
         '    data class Widget(\n'
         '        val spec: SkydiveWidgetSpec,\n'
-        '    ) : ScreenCommand\n'
+        '    ) : ScreenCommand\n\n'
+        '    /** Completely remove the active floating MDX widget card and pill. */\n'
+        '    data object ClearWidget : ScreenCommand\n'
         '}',
     )
-    replace_once(
+    replace_any(
         commands,
-        '    /** Speech is a reply, not an action: like ink, it does not depend on what happened to the commands before it. */\n'
-        '    fun isSpeech(command: JsonObject): Boolean = localVerb(command) == "say"',
-        '    /** Speech is a reply, not an action: like ink, it does not depend on what happened to the commands before it. */\n'
-        '    fun isSpeech(command: JsonObject): Boolean = localVerb(command) == "say"\n\n'
-        '    /** Placing a floating widget pill does not touch the underlying app, so animations must not block it. */\n'
-        '    fun isWidget(command: JsonObject): Boolean = command.str("type") in WIDGET_TYPES || localVerb(command) in WIDGET_VERBS',
+        [
+            '    /** Placing a floating widget pill does not touch the underlying app, so animations must not block it. */\n'
+            '    fun isWidget(command: JsonObject): Boolean = command.str("type") in WIDGET_TYPES || localVerb(command) in WIDGET_VERBS',
+            '    /** Speech is a reply, not an action: like ink, it does not depend on what happened to the commands before it. */\n'
+            '    fun isSpeech(command: JsonObject): Boolean = localVerb(command) == "say"',
+        ],
+        '    /** Placing or clearing a floating widget does not touch the underlying app, so animations must not block it. */\n'
+        '    fun isWidget(command: JsonObject): Boolean = command.str("type") in WIDGET_TYPES || localVerb(command) in WIDGET_VERBS || command.str("type") in WIDGET_CLEAR_TYPES || localVerb(command) in WIDGET_CLEAR_VERBS',
     )
-    replace_once(
+    replace_any(
         commands,
-        '                "computer.confirm" -> {\n'
-        '                    // It may point at what it means.\n'
-        '                    cursor = optionalPoint(this, cursor)\n'
-        '                    val words = CONFIRM_WORDS.mapNotNull { str(it)?.trim()?.takeIf(String::isNotEmpty) }.distinctBy(String::lowercase)\n'
-        '                    ScreenCommand.Confirm(words.firstOrNull(), words.drop(1).joinToString("\\n").ifEmpty { null }, this["ms"]?.number()?.takeIf { it.isFinite() && it > 0 }?.toLong())\n'
-        '                }\n\n'
-        '                else -> {',
-        '                "computer.confirm" -> {\n'
-        '                    // It may point at what it means.\n'
-        '                    cursor = optionalPoint(this, cursor)\n'
-        '                    val words = CONFIRM_WORDS.mapNotNull { str(it)?.trim()?.takeIf(String::isNotEmpty) }.distinctBy(String::lowercase)\n'
-        '                    ScreenCommand.Confirm(words.firstOrNull(), words.drop(1).joinToString("\\n").ifEmpty { null }, this["ms"]?.number()?.takeIf { it.isFinite() && it > 0 }?.toLong())\n'
-        '                }\n\n'
+        [
+            '                in WIDGET_TYPES -> {\n'
+            '                    ScreenCommand.Widget(SkydiveWidgetParser.fromJson(this, display))\n'
+            '                }\n\n'
+            '                else -> {',
+            '                "computer.confirm" -> {\n'
+            '                    // It may point at what it means.\n'
+            '                    cursor = optionalPoint(this, cursor)\n'
+            '                    val words = CONFIRM_WORDS.mapNotNull { str(it)?.trim()?.takeIf(String::isNotEmpty) }.distinctBy(String::lowercase)\n'
+            '                    ScreenCommand.Confirm(words.firstOrNull(), words.drop(1).joinToString("\\n").ifEmpty { null }, this["ms"]?.number()?.takeIf { it.isFinite() && it > 0 }?.toLong())\n'
+            '                }\n\n'
+            '                else -> {',
+        ],
         '                in WIDGET_TYPES -> {\n'
         '                    ScreenCommand.Widget(SkydiveWidgetParser.fromJson(this, display))\n'
         '                }\n\n'
+        '                in WIDGET_CLEAR_TYPES -> {\n'
+        '                    ScreenCommand.ClearWidget\n'
+        '                }\n\n'
         '                else -> {',
     )
     replace_once(
         commands,
-        '            "open" -> ScreenCommand.Open(argument(80, "@taku open needs an app name"))\n'
-        '            "say" -> ScreenCommand.Say(argument(1_000, "@taku say needs the words to speak"))',
-        '            "open" -> ScreenCommand.Open(argument(80, "@taku open needs an app name"))\n'
-        '            "say" -> ScreenCommand.Say(argument(1_000, "@taku say needs the words to speak"))\n'
         '            in WIDGET_VERBS -> ScreenCommand.Widget(SkydiveWidgetParser.parse(rest, display))',
+        '            in WIDGET_VERBS -> ScreenCommand.Widget(SkydiveWidgetParser.parse(rest, display))\n'
+        '            in WIDGET_CLEAR_VERBS -> ScreenCommand.ClearWidget',
     )
     replace_once(
         commands,
-        '        val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag")',
-        '        val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag")\n'
         '        val WIDGET_TYPES = setOf("computer.widget", "place_widget", "mark_widget")\n'
         '        val WIDGET_VERBS = setOf("widget", "card", "place_widget", "mark_widget")',
+        '        val WIDGET_TYPES = setOf("computer.widget", "place_widget", "mark_widget")\n'
+        '        val WIDGET_VERBS = setOf("widget", "card", "place_widget", "mark_widget")\n'
+        '        val WIDGET_CLEAR_TYPES = setOf("computer.widget.clear", "clear_widget", "close_widget", "dismiss_widget")\n'
+        '        val WIDGET_CLEAR_VERBS = setOf("clear_widget", "close_widget", "dismiss_widget", "clear_card", "close_card")',
     )
     replace_once(
         commands,
-        '                "computer.confirm", "computer.confirm.cancel",\n'
-        '            )',
-        '                "computer.confirm", "computer.confirm.cancel",\n'
         '                "computer.widget", "place_widget", "mark_widget",\n'
+        '            )',
+        '                "computer.widget", "place_widget", "mark_widget",\n'
+        '                "computer.widget.clear", "clear_widget", "close_widget", "dismiss_widget",\n'
         '            )',
     )
 
     # 3. SkydiveSession.kt
     session = skydive / 'SkydiveSession.kt'
-    replace_once(
+    replace_any(
         session,
-        '    /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */\n'
-        '    suspend fun startTask(\n'
-        '        prompt: String,\n'
-        '        route: TaskRoute,\n'
-        '    ): Unit = throw SkydiveRejected("no background agent is available")',
-        '    /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */\n'
-        '    suspend fun startTask(\n'
-        '        prompt: String,\n'
-        '        route: TaskRoute,\n'
-        '    ): Unit = throw SkydiveRejected("no background agent is available")\n\n'
+        [
+            '    /** Throws [SkydiveRejected] when the floating MDX widget pill could not be placed. */\n'
+            '    suspend fun placeWidget(spec: SkydiveWidgetSpec): String = throw SkydiveRejected("floating widgets are unavailable")',
+            '    /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */\n'
+            '    suspend fun startTask(\n'
+            '        prompt: String,\n'
+            '        route: TaskRoute,\n'
+            '    ): Unit = throw SkydiveRejected("no background agent is available")',
+        ],
         '    /** Throws [SkydiveRejected] when the floating MDX widget pill could not be placed. */\n'
-        '    suspend fun placeWidget(spec: SkydiveWidgetSpec): String = throw SkydiveRejected("floating widgets are unavailable")',
+        '    suspend fun placeWidget(spec: SkydiveWidgetSpec): String = throw SkydiveRejected("floating widgets are unavailable")\n\n'
+        '    /** Completely removes the active floating MDX widget card and pill. */\n'
+        '    suspend fun clearWidget(): String = throw SkydiveRejected("floating widgets are unavailable")',
     )
 
     # 4. SkydiveAgent.kt
     agent = skydive / 'SkydiveAgent.kt'
-    replace_once(
+    replace_any(
         agent,
-        '                } else if (commands.isSpeech(command)) {\n'
-        '                    true',
+        [
+            '                } else if (commands.isSpeech(command)) {\n'
+            '                    true',
+            '                } else if (commands.isSpeech(command) || commands.isWidget(command)) {\n'
+            '                    true',
+        ],
         '                } else if (commands.isSpeech(command) || commands.isWidget(command)) {\n'
         '                    true',
     )
-    replace_once(
+    replace_any(
         agent,
-        '            val held = asked != null && !drawing && !commands.isSpeech(command) && type !in WHILE_ASKING',
+        [
+            '            val held = asked != null && !drawing && !commands.isSpeech(command) && type !in WHILE_ASKING',
+            '            val held = asked != null && !drawing && !commands.isSpeech(command) && !commands.isWidget(command) && type !in WHILE_ASKING',
+        ],
         '            val held = asked != null && !drawing && !commands.isSpeech(command) && !commands.isWidget(command) && type !in WHILE_ASKING',
     )
-    replace_once(
+    replace_any(
         agent,
-        '                        is ScreenCommand.Task -> {\n'
-        '                            kind = "task"\n'
-        '                            session.startTask(action.prompt, action.route)\n'
-        '                            steps += PhoneActionStep(steps.size + 1, "task", action.prompt, "ok", backend = session.backend)\n'
-        '                            session.note(passedOn(action.route))\n'
-        '                        }',
-        '                        is ScreenCommand.Task -> {\n'
-        '                            kind = "task"\n'
-        '                            session.startTask(action.prompt, action.route)\n'
-        '                            steps += PhoneActionStep(steps.size + 1, "task", action.prompt, "ok", backend = session.backend)\n'
-        '                            session.note(passedOn(action.route))\n'
-        '                        }\n\n'
+        [
+            '                        is ScreenCommand.Widget -> {\n'
+            '                            kind = "widget"\n'
+            '                            val note = session.placeWidget(action.spec)\n'
+            '                            answers++\n'
+            '                            latestReply = "已放置工具卡：${action.spec.label}"\n'
+            '                            steps += PhoneActionStep(steps.size + 1, "widget", "${action.spec.label}: ${action.spec.request}", "ok", backend = session.backend)\n'
+            '                            session.note(note)\n'
+            '                            progress(SessionPhase.LISTENING, "已放置工具卡：${action.spec.label}，点胶囊展开")\n'
+            '                        }',
+            '                        is ScreenCommand.Task -> {\n'
+            '                            kind = "task"\n'
+            '                            session.startTask(action.prompt, action.route)\n'
+            '                            steps += PhoneActionStep(steps.size + 1, "task", action.prompt, "ok", backend = session.backend)\n'
+            '                            session.note(passedOn(action.route))\n'
+            '                        }',
+        ],
         '                        is ScreenCommand.Widget -> {\n'
         '                            kind = "widget"\n'
         '                            val note = session.placeWidget(action.spec)\n'
@@ -181,24 +375,46 @@ def main() -> int:
         '                            latestReply = "已放置工具卡：${action.spec.label}"\n'
         '                            steps += PhoneActionStep(steps.size + 1, "widget", "${action.spec.label}: ${action.spec.request}", "ok", backend = session.backend)\n'
         '                            session.note(note)\n'
-        '                            progress(SessionPhase.LISTENING, "已放置工具卡：${action.spec.label}，点胶囊展开")\n'
+        '                            progress(SessionPhase.LISTENING, "已放置工具卡：${action.spec.label}，点胶囊打开")\n'
+        '                        }\n\n'
+        '                        is ScreenCommand.ClearWidget -> {\n'
+        '                            kind = "clear_widget"\n'
+        '                            val note = session.clearWidget()\n'
+        '                            answers++\n'
+        '                            latestReply = "已清空悬浮工具卡"\n'
+        '                            steps += PhoneActionStep(steps.size + 1, "clear_widget", "clear", "ok", backend = session.backend)\n'
+        '                            session.note(note)\n'
+        '                            progress(SessionPhase.LISTENING, "已清空悬浮工具卡")\n'
         '                        }',
     )
 
     # 5. AndroidSkydiveSession.kt
     android_session = skydive / 'AndroidSkydiveSession.kt'
-    replace_once(
+    replace_any(
         android_session,
-        '            SessionNotice.show(app, "$to：$prompt", SessionNotice.LONG_MS)\n'
-        '        }\n'
-        '    }',
-        '            SessionNotice.show(app, "$to：$prompt", SessionNotice.LONG_MS)\n'
-        '        }\n'
-        '    }\n\n'
+        [
+            '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
+            '        val note = SkydiveWidgetBridge.place(app, spec)\n'
+            '        withContext(Dispatchers.Main.immediate) {\n'
+            '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊展开）", SessionNotice.LONG_MS)\n'
+            '        }\n'
+            '        return note\n'
+            '    }',
+            '            SessionNotice.show(app, "$to：$prompt", SessionNotice.LONG_MS)\n'
+            '        }\n'
+            '    }',
+        ],
         '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
         '        val note = SkydiveWidgetBridge.place(app, spec)\n'
         '        withContext(Dispatchers.Main.immediate) {\n'
-        '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊展开）", SessionNotice.LONG_MS)\n'
+        '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊打开）", SessionNotice.LONG_MS)\n'
+        '        }\n'
+        '        return note\n'
+        '    }\n\n'
+        '    override suspend fun clearWidget(): String {\n'
+        '        val note = SkydiveWidgetBridge.clear(app)\n'
+        '        withContext(Dispatchers.Main.immediate) {\n'
+        '            SessionNotice.show(app, "已清空悬浮工具卡", SessionNotice.SHORT_MS)\n'
         '        }\n'
         '        return note\n'
         '    }',
@@ -250,18 +466,25 @@ def main() -> int:
         '    <domain includeSubdomains="false">192.168.1.4</domain>',
     )
 
-    # 8. Bump versionCode 35 -> 36 and versionName so upgrade is obvious in dumpsys package
+    # 8. Bump versionCode -> 37 and versionName -> 0.5.23-widget2
     app_json = agent_app / 'app.json'
-    replace_once(
-        app_json,
-        '    "version": "0.5.23",\n',
-        '    "version": "0.5.23-widget1",\n',
-    )
-    replace_once(
-        app_json,
-        '      "versionCode": 35,\n',
-        '      "versionCode": 36,\n',
-    )
+    app_json_text = app_json.read_text(encoding='utf-8')
+    if '"version": "0.5.23-widget1",' in app_json_text:
+        replace_once(app_json, '    "version": "0.5.23-widget1",\n', '    "version": "0.5.23-widget2",\n')
+    else:
+        replace_once(app_json, '    "version": "0.5.23",\n', '    "version": "0.5.23-widget2",\n')
+    app_json_text = app_json.read_text(encoding='utf-8')
+    if '"versionCode": 36,' in app_json_text:
+        replace_once(app_json, '      "versionCode": 36,\n', '      "versionCode": 37,\n')
+    else:
+        replace_once(app_json, '      "versionCode": 35,\n', '      "versionCode": 37,\n')
+    app_gradle = agent_app / 'android/app/build.gradle'
+    if app_gradle.is_file():
+        replace_once(
+            app_gradle,
+            '        versionCode 36\n        versionName "0.5.23-widget1"',
+            '        versionCode 37\n        versionName "0.5.23-widget2"',
+        )
 
     print('[done] All Skydive widget patches applied.')
     return 0

@@ -13,9 +13,11 @@ const store=NativeModules.StageStore;
 let progress=null;
 const views=new Map();
 let selected=0;
+let latestItems=[];
 const Slot=React.createContext(0);
 const TurnContext=React.createContext(null);
 const ActionRegion=React.createContext(null);
+const PinMetaContext=React.createContext(null);
 
 // The touch target may be a whole row. Prefer an explicitly marked action
 // caption or an isolated trailing control, not the centre of the hit area.
@@ -55,6 +57,7 @@ function note(immediate=false){
       for(const [owner,group] of regions){
         if(group.box&&!group.box.disabled)owner.face=resolveFace(group);
       }
+      latestItems=items;
       store.report(JSON.stringify({items,event:lastEvent,batch,slot,
         ...(snapshot?.interactiveTurns ? {interactiveTurns:true,loading:snapshot.loading}:{}),
         revision:snapshot?.revision??revision,slots:snapshot?.slots,...status}));
@@ -238,7 +241,11 @@ function TurnRail({loading,failed,motion}) {
 // control; omitting children opts into the ordinary numeric range control.
 function Scrub({label,value,onChange,min=0,max=1,step,style,children}) {
   const turn=React.useContext(TurnContext);
+  const pinMeta=React.useContext(PinMetaContext);
   const width=React.useRef(0);
+  React.useLayoutEffect(()=>{
+    if(pinMeta)pinMeta.setScrub({label:String(label||''),min,max,step:step>0?step:1});
+  },[pinMeta,label,min,max,step]);
   const span=max-min;
   const disabled=!!(turn?.locked&&!turn.regional)||!Number.isFinite(span)||span<=0;
   const clamp=x=>Math.max(0,Math.min(1,x));
@@ -303,43 +310,53 @@ function load(factory){
 const shell={width:'100%',flexShrink:0,backgroundColor:'#FFFFFF',borderRadius:28,overflow:'hidden'};
 // Android chooses the free space once, relative to the pressed annotation.
 // Keep the outer frame and first row stable as streaming adds more sections.
-function frameStyle(single) {
+function frameStyle(_single) {
   const limit=store.viewport?.();
-  const height=Number.isFinite(limit)&&limit>0?limit:440;
-  return single?{height}:{minHeight:64,maxHeight:height};
+  const height=Number.isFinite(limit)&&limit>0?limit:500;
+  return {minHeight:64,maxHeight:height};
 }
-// Fill the space Android actually granted after the header. Yoga divides
-// spare height only between siblings, preserving their measured heights and
-// keeping the first control and final action still as the middle reflows.
-// Grow rather than force a height so large accessibility text can scroll.
 const controlGap=10;
-// While a longer answer is arriving it can coexist with the previous
-// illustration. Only the hard minimum contracts in that intermediate frame.
-const cardFlow={flexGrow:1,paddingTop:4,paddingBottom:20,paddingHorizontal:4,rowGap:4};
+const cardFlow={paddingTop:2,paddingBottom:10,rowGap:10};
 function hasSlider(node){
   return node?.type===Scrub || (node?.type===View&&React.Children.toArray(node.props.children).some(hasSlider));
 }
-function Body({shown=true,fill=false,children}){
+function Body({shown=true,children}){
   const offset=React.useRef({x:0,y:0});
   function onScroll(e){
     offset.current=e.nativeEvent.contentOffset;
     note();
   }
-  return <ScrollView style={{display:shown?'flex':'none',flexGrow:fill?1:0,flexShrink:1}}
-    contentContainerStyle={fill?cardFlow:undefined}
+  return <ScrollView style={{display:shown?'flex':'none',flexGrow:0,flexShrink:1}}
+    contentContainerStyle={cardFlow}
+    showsVerticalScrollIndicator
     contentInsetAdjustmentBehavior="never" keyboardShouldPersistTaps="handled"
     overScrollMode="never" scrollEventThrottle={32} onScroll={onScroll}
     onContentSizeChange={note}>
     <ScrollOrigin.Provider value={offset}>{children}</ScrollOrigin.Provider>
   </ScrollView>;
 }
-function Header({title,group=false,pending=false,children}){
-  return <View style={{height:64,paddingLeft:22,paddingRight:12,flexDirection:'row',alignItems:'center'}}>
+function PinGlyph({color}){
+  return <View style={{width:16,height:16,alignItems:'center',justifyContent:'center',transform:[{rotate:'35deg'}]}}>
+    <View style={{width:9,height:2,borderRadius:1,backgroundColor:color}}/>
+    <View style={{width:5.5,height:5.5,backgroundColor:color,marginTop:-0.5,borderBottomLeftRadius:1,borderBottomRightRadius:1}}/>
+    <View style={{width:1.8,height:5,borderBottomLeftRadius:1,borderBottomRightRadius:1,backgroundColor:color,marginTop:-0.5}}/>
+  </View>;
+}
+function Header({title,pending=false,pinned=false,onPin,children}){
+  return <View style={{height:64,paddingLeft:22,paddingRight:10,flexDirection:'row',alignItems:'center',flexShrink:0}}>
     <Text numberOfLines={1} style={{flexShrink:1,fontSize:17,fontWeight:'500',includeFontPadding:false,color:'#171717'}}>{title}</Text>
     <View style={{flex:1}}/>
-    {pending?<ActivityIndicator size={16} color="#646468" accessibilityLabel="正在生成"/>:null}
-    <Tap accessibilityLabel={group?'收起浮层':'关闭浮层'} accessibilityRole="button" onPress={()=>store.close()}
-      style={{height:48,width:48,alignItems:'center',justifyContent:'center'}}>
+    {pending?<ActivityIndicator size={16} color="#646468" accessibilityLabel="正在生成" style={{marginRight:4}}/>:null}
+    {onPin?<Tap accessibilityLabel={pinned?'已固定到桌面':'固定到桌面'} accessibilityRole="button"
+      accessibilityState={{selected:pinned}} onPress={onPin}
+      style={({pressed})=>[{height:48,width:44,alignItems:'center',justifyContent:'center'},pressed&&{opacity:.7,transform:[{scale:.94}]}]}>
+      <View style={{width:32,height:32,alignItems:'center',justifyContent:'center',borderRadius:16,
+        backgroundColor:pinned?'#171717':'#F2F2F2'}}>
+        <PinGlyph color={pinned?'#FFFFFF':'#222222'}/>
+      </View>
+    </Tap>:null}
+    <Tap accessibilityLabel="关闭浮层" accessibilityRole="button" onPress={()=>store.close()}
+      style={{height:48,width:44,alignItems:'center',justifyContent:'center'}}>
       <View style={{width:32,height:32,alignItems:'center',justifyContent:'center',borderRadius:16,backgroundColor:'#F2F2F2'}}>
         <Text style={{fontSize:22,includeFontPadding:false,color:'#222'}}>×</Text>
       </View>
@@ -398,25 +415,48 @@ const emptyStatus={samples:0,complete:false,failed:false};
 // Densely composed action views have a finite height. Use native text
 // fitting for their short captions, and let component rows share the
 // available space instead of drawing through the persistent action.
+function hasTextDescendant(node){
+  if(!React.isValidElement(node))return false;
+  if(node.type===Label||node.type===Text||node.type===Scrub||node.type===Next)return true;
+  if(node.props?.children==null)return false;
+  return React.Children.toArray(node.props.children).some(hasTextDescendant);
+}
 function fitAction(node,root=true,inRow=false){
   if(!React.isValidElement(node))return node;
   const {style,children}=node.props;
   const raw=Array.isArray(style)?Object.assign({},...style):style||{};
   if(node.type===Label){
     const size=Number(raw.fontSize)||15;
-    const compact=label(children).length<=18;
+    const textVal=label(children);
+    const bigNumber=size>=22&&textVal.length<=12;
+    const lh=Math.max(Math.ceil(size*1.35),typeof raw.lineHeight==='number'?raw.lineHeight:0);
     return React.cloneElement(node,{
-      adjustsFontSizeToFit:inRow||size>=22,minimumFontScale:.8,
-      numberOfLines:node.props.numberOfLines??(compact?1:2),
-      style:[style,{includeFontPadding:false,flexShrink:inRow?1:0,lineHeight:Math.ceil(size*1.2)}],
+      adjustsFontSizeToFit:bigNumber,minimumFontScale:.82,
+      ...(bigNumber?{numberOfLines:1}:{}),
+      style:[style,{includeFontPadding:false,flexShrink:inRow?1:0,lineHeight:lh}],
     });
   }
   if(node.type!==View)return node;
-  const limits={flexShrink:1,minWidth:0};
-  // Preserve the authored drawing and hierarchy. Only constrain the
-  // spacing in narrow containers and reserve space for the action below.
+  const hasText=hasTextDescendant(node);
+  const limits={minWidth:0};
+  if(hasText){
+    // Strip fixed heights on any text-bearing container so content adapts naturally and never overlaps.
+    if(typeof raw.height==='number')limits.height=undefined;
+    if(typeof raw.maxHeight==='number')limits.maxHeight=undefined;
+    if(!inRow&&(typeof raw.flex==='number'||typeof raw.flexBasis==='number')){
+      limits.flex=undefined;
+      limits.flexBasis=undefined;
+      limits.flexGrow=0;
+      limits.flexShrink=0;
+    }else if(inRow){
+      limits.flexShrink=1;
+    }
+  }else{
+    limits.flexShrink=1;
+  }
+  // Only clamp overly large padding/gap values so authored spacing breathes comfortably.
   for(const key of ['padding','paddingTop','paddingBottom','paddingVertical','gap','rowGap']){
-    const cap=key.endsWith('ap')?6:(root?12:7);
+    const cap=key.endsWith('ap')?16:18;
     if(typeof raw[key]==='number'&&raw[key]>cap)limits[key]=cap;
   }
   if(root)Object.assign(limits,{width:'100%',maxWidth:'100%'});
@@ -427,7 +467,7 @@ function fitAction(node,root=true,inRow=false){
 function Block({fade,style,afterFirst=false,...props}){
   const turn=React.useContext(TurnContext);
   const box=turn && style && typeof style.height==='number'
-    ? [style,{height:undefined,minHeight:style.height,maxHeight:undefined}] : style;
+    ? [style,{height:undefined,minHeight:turn.actionViews?undefined:style.height,maxHeight:undefined}] : style;
   const revealOnMount=React.useRef(fade).current;
   const [opacity]=React.useState(()=>new Animated.Value(revealOnMount ? .42 : 1));
   React.useLayoutEffect(()=>{
@@ -436,12 +476,8 @@ function Block({fade,style,afterFirst=false,...props}){
     reveal.start();
     return ()=>reveal.stop();
   },[opacity,revealOnMount]);
-  // Keep a stand-alone slider next to its readout even when authored as
-  // separate siblings. All other boundaries share unused space equally.
   const paired=afterFirst&&React.Children.toArray(props.children).some(hasSlider);
-  const margin=paired?controlGap-cardFlow.rowGap:(afterFirst&&turn?.spread?'auto':undefined);
-  // An author can group the readout and slider inside one column. Give
-  // those siblings the same minimum gap as two independent regions.
+  const margin=paired?controlGap-cardFlow.rowGap:undefined;
   let content=turn?.actionViews ? fitAction(props.children) : props.children;
   if(turn?.regional&&content?.type===View){
     const {style:layout,children}=content.props;
@@ -471,11 +507,43 @@ const Tool=React.memo(function Tool({part,animate,afterFirst}){
 const Region=React.memo(function Region({render,data,afterFirst}){
   return <Tool part={{render,data}} animate={false} afterFirst={afterFirst}/>;
 });
-function RegionalTool({part}){
+function isFooterKey(key,footerSet){
+  if(footerSet&&footerSet.length)return footerSet.includes(key);
+  return key==='q'||key==='action'||key==='next';
+}
+function RegionalCard({part,shown,turnValue,failed,samples,interactiveTurns,startedHas,pinReporter}){
   const [p,setP]=React.useState(part.initial);
+  const pRef=React.useRef(p);
+  pRef.current=p;
   const data=React.useMemo(()=>({p,setP}),[p]);
-  return Array.from(part.regions,([key,render],idx)=>
-    <Region key={key} render={render} data={data} afterFirst={idx>0}/>);
+  const scrubRef=React.useRef({label:'',min:0,max:100,step:1});
+  const pinMeta=React.useMemo(()=>({setScrub:info=>{
+    scrubRef.current=info;
+    if(pinReporter)pinReporter({p:pRef.current,scrub:info,turn:part.turn});
+  }}),[part.turn,pinReporter]);
+  React.useLayoutEffect(()=>{
+    if(pinReporter)pinReporter({p,scrub:scrubRef.current,turn:part.turn});
+  },[p,part.turn,pinReporter]);
+  const entries=Array.from(part.regions);
+  const middle=entries.filter(([k])=>!isFooterKey(k,part.footer));
+  const footer=entries.filter(([k])=>isFooterKey(k,part.footer));
+  return <View style={{display:shown?'flex':'none',flexShrink:1,flexGrow:0}}>
+    <PinMetaContext.Provider value={pinMeta}>
+      <TurnContext.Provider value={turnValue}>
+        <Body shown={true}>
+          {middle.map(([key,render],idx)=>
+            <Region key={key} render={render} data={data} afterFirst={idx>0}/>)}
+          {failed?<Label style={{marginHorizontal:22,marginBottom:16,fontSize:15,color:'#656569'}}>
+            {samples?'剩余内容未能加载':'未能加载此工具'}
+          </Label>:null}
+        </Body>
+        {footer.length?<View style={{flexShrink:0,paddingTop:10,paddingBottom:16,backgroundColor:'#FFFFFF',
+          borderTopWidth:1,borderTopColor:'#F0F0F2'}}>
+          {footer.map(([key,render])=><Region key={key} render={render} data={data} afterFirst={false}/>)}
+        </View>:null}
+      </TurnContext.Provider>
+    </PinMetaContext.Provider>
+  </View>;
 }
 
 globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns=false,actionViews=false)=>{
@@ -523,7 +591,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
     if(regional){
       const descriptors={};
       chunk(React,id=>libraries[id],descriptors);
-      return globalThis.__liveFloatPatch(i,turn,more,descriptors.regions,descriptors.initial);
+      return globalThis.__liveFloatPatch(i,turn,more,descriptors.regions,descriptors.initial,descriptors.footer);
     }
     if(current.parts[i]?.regions)return;
     const old=current.parts[i]?.turn??0;
@@ -535,7 +603,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
     const part={render:load(chunk),turn,values,data:current.parts[i]?.data??{}};
     put(i,part,{samples:current.slots[i].samples+1,complete:!more,failed:false,...(interactiveTurns?{turn}:{})});
   };
-  globalThis.__liveFloatPatch=(i,turn,more,updates,initial=0)=>{
+  globalThis.__liveFloatPatch=(i,turn,more,updates,initial=0,footer=null)=>{
     if(!interactiveTurns||!Number.isInteger(i)||i<0||i>=labels.length||
        !Number.isSafeInteger(turn)||turn<1||typeof more!=='boolean'||
        !updates||typeof updates!=='object'||Array.isArray(updates))return;
@@ -551,10 +619,11 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
       if(typeof render!=='function')return;
       regions.set(key,render);
     }
+    const footerKeys=Array.isArray(footer)?footer.filter(k=>typeof k==='string'):(part?.footer??null);
     // A partial render keeps the original button's busy token. Only Next is
     // locked until the final receipt, including an empty completion patch.
     if(!more){waiting.delete(i);started.delete(i)}
-    put(i,{regions,turn,initial:part?part.initial:initial},
+    put(i,{regions,turn,initial:part?part.initial:initial,footer:footerKeys},
       {samples:slot.samples+1,complete:!more,failed:false,turn});
   };
   globalThis.__liveFloatFail=i=>{
@@ -569,7 +638,51 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
     const [slot,switchTo]=React.useState(()=>store.selected());
     const state=React.useSyncExternalStore(subscribe,snapshot);
     const [motion,setMotion]=React.useState(false);
+    const [pinnedSlots,setPinnedSlots]=React.useState({});
+    const livePinData=React.useRef({});
     const generation=React.useRef(0);
+    const reportPinData=React.useCallback(i=>info=>{
+      livePinData.current[i]=info;
+    },[]);
+    const togglePin=React.useCallback(()=>{
+      if(slot<0)return;
+      const already=!!pinnedSlots[slot];
+      let meta={};
+      try{meta=JSON.parse(store.meta?.()||'{}');}catch{}
+      const cardId=meta.id||('pin-'+String(meta.sessionId||labels[slot]||'card'));
+      if(already){
+        const ok=store.unpin?store.unpin(cardId):false;
+        if(ok)setPinnedSlots(prev=>({...prev,[slot]:false}));
+        return;
+      }
+      const live=livePinData.current[slot]||{};
+      const ignore=new Set(['关闭浮层','收起浮层','固定到桌面','已固定到桌面']);
+      const sorted=latestItems.filter(it=>it.type==='text'&&it.label&&!ignore.has(it.label))
+        .sort((a,b)=>a.y-b.y||a.x-b.x);
+      const nextBtn=latestItems.find(it=>it.type==='button'&&!ignore.has(it.label));
+      const previewTexts=[];
+      for(const it of sorted){
+        const t=String(it.label).trim();
+        if(!t||t===nextBtn?.label)continue;
+        if(!previewTexts.includes(t))previewTexts.push(t);
+        if(previewTexts.length>=12)break;
+      }
+      const payload={
+        id:cardId,
+        slot,
+        title:labels[slot]||meta.label||'工具卡',
+        request:meta.request||'',
+        sessionId:meta.sessionId||'',
+        p:typeof live.p==='number'&&Number.isFinite(live.p)?live.p:undefined,
+        scrub:live.scrub||null,
+        turn:live.turn||1,
+        texts:previewTexts,
+        nextLabel:nextBtn?.label||'',
+        pinnedAt:Date.now(),
+      };
+      const ok=store.pin?store.pin(JSON.stringify(payload)):false;
+      if(ok)setPinnedSlots(prev=>({...prev,[slot]:true}));
+    },[slot,pinnedSlots]);
     React.useLayoutEffect(()=>{
       let alive=true;
       const update=value=>{if(alive)setMotion(!value)};
@@ -631,24 +744,30 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
     return <View ref={node=>{root=node}} collapsable={false} onLayout={measure}
       style={[shell,frameStyle(labels.length===1)]}>
       {slot>=0?<Slot.Provider value={slot}>
-        <Header title={labels[slot]} group pending={!interactiveTurns&&status.samples>0&&!status.complete&&!status.failed}>
+        <Header title={labels[slot]} pinned={!!pinnedSlots[slot]} onPin={store.pin?togglePin:undefined}
+          pending={!interactiveTurns&&status.samples>0&&!status.complete&&!status.failed}>
           {interactiveTurns?<TurnRail key={slot} loading={loadState(slot,state)} failed={status.failed} motion={motion}/>:null}
         </Header>
       </Slot.Provider>:null}
       {state.parts.map((part,i)=>{
         const entry=state.slots[i];
-        const fill=labels.length===1&&!!part?.regions;
+        const turnValue=interactiveTurns&&part?{id:part.turn,revision:state.revision,values:part.values,
+          actionViews,spread:false,
+          regional:!!part.regions,locked:waiting.has(i)||!!part.regions&&!entry.complete,
+          target:waiting.get(i)?.token,motion,claim:token=>claim(i,part,token)}:null;
+        if(part?.regions){
+          return <Slot.Provider key={i} value={i}>
+            <RegionalCard key="regions" part={part} shown={i===slot} turnValue={turnValue}
+              failed={entry.failed} samples={entry.samples} interactiveTurns={interactiveTurns}
+              startedHas={started.has(i)} pinReporter={reportPinData(i)}/>
+          </Slot.Provider>;
+        }
         return <Slot.Provider key={i} value={i}>
-          <Body key={part?.regions?'regions':(part?.turn??0)} shown={i===slot}
-            fill={fill}>
-            <TurnContext.Provider value={interactiveTurns&&part?{id:part.turn,revision:state.revision,values:part.values,
-              actionViews,spread:fill&&(part.turn>1||entry.complete),
-              regional:!!part.regions,locked:waiting.has(i)||!!part.regions&&!entry.complete,
-              target:waiting.get(i)?.token,motion,claim:token=>claim(i,part,token)}:null}>
-            {part?.regions?<RegionalTool part={part}/>:
-              part?<Tool part={part} animate={motion&&i===slot&&entry.samples>1&&(!interactiveTurns||part.turn===1)}/>:null}
+          <Body key={part?.turn??0} shown={i===slot}>
+            <TurnContext.Provider value={turnValue}>
+            {part?<Tool part={part} animate={motion&&i===slot&&entry.samples>1&&(!interactiveTurns||part.turn===1)}/>:null}
             {!part&&!entry.failed&&i===slot?(interactiveTurns?
-              <View style={{paddingHorizontal:22,paddingTop:20}} pointerEvents="none">
+              <View style={{paddingHorizontal:22,paddingTop:20,paddingBottom:24}} pointerEvents="none">
                 <Text accessibilityLiveRegion="polite" style={{fontSize:14,color:'#595C60'}}>
                   {started.has(i)?'正在生成界面…':'正在准备…'}
                 </Text>
@@ -659,7 +778,7 @@ globalThis.__liveFloatStart=(labels,index,factory,pending=false,interactiveTurns
             </Label>:null}
             </TurnContext.Provider>
           </Body>
-        </Slot.Provider>
+        </Slot.Provider>;
       })}
     </View>;
   }

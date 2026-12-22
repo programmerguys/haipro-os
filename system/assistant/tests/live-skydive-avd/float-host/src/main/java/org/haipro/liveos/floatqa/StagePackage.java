@@ -54,5 +54,17 @@ public final class StagePackage extends BaseReactPackage {
         public boolean report(String jsonString) {
             return session != null && session.report(revision, jsonString);
         }
+        @ReactMethod(isBlockingSynchronousMethod = true)
+        public boolean pin(String jsonString) {
+            return session != null && session.pin(revision, jsonString);
+        }
+        @ReactMethod(isBlockingSynchronousMethod = true)
+        public boolean unpin(String cardId) {
+            return session != null && session.unpin(revision, cardId);
+        }
+        @ReactMethod(isBlockingSynchronousMethod = true)
+        public String meta() {
+            return session == null ? "{}" : session.meta(revision);
+        }
     }
 }

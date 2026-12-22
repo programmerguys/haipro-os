@@ -192,12 +192,12 @@ function inferStart(explicitStart, regions) {
   return 50;
 }
 
-function buildPatch(slot, turn, pending, changes, initial) {
+function buildPatch(slot, turn, pending, changes, initial, footerKeys = []) {
   const members = Object.entries(changes).map(
     ([k, buf]) => Buffer.concat([Buffer.from(`${JSON.stringify(k)}:`), buf]),
   );
   return Buffer.concat([
-    Buffer.from(`\n;globalThis.__liveFloatMount(${slot},function(React,require,exports){exports.initial=${Math.round(initial)};exports.regions={`),
+    Buffer.from(`\n;globalThis.__liveFloatMount(${slot},function(React,require,exports){exports.initial=${Math.round(initial)};exports.footer=${JSON.stringify(footerKeys)};exports.regions={`),
     ...members.flatMap((m, i) => (i === 0 ? [m] : [Buffer.from(','), m])),
     Buffer.from(`};},${pending ? 'true' : 'false'},${turn},null,true);\n`),
   ]);
@@ -442,7 +442,7 @@ function buildSystemGuide(actionViews) {
 function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, spec) {
   if (nextTurn === 1) {
     if (spec.actionViews) {
-      return `${spec.request}\n严格输出三行：input: 顶部 View 含简短实时 Text 标题数值和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />；work: 独立主视觉 View（166dp 高，高对比背景）；q: 单个 <Next label="一个操作" /> 按钮。所有动态值必须直接引用 ui.p。`;
+      return `${spec.request}\n严格输出三行：input: 顶部 View 含简短实时 Text 标题数值和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />；work: 独立主视觉 View（自适应高度，不要写死固定 height 或 maxHeight，高对比背景，padding:14, gap:10，文字绝不重叠，列表/日志按自然纵向排布）；q: 单个 <Next label="一个操作" /> 按钮。所有动态值必须直接引用 ui.p。`;
     }
     return spec.request.replace(/\[\[.*?\]\]/, 'ui.ohlc（已绑定）');
   }
@@ -788,6 +788,7 @@ function normalizeWidgetBody(body) {
         ? 100
         : null;
   return {
+    id: typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 128) : null,
     label,
     request,
     x,
@@ -798,8 +799,16 @@ function normalizeWidgetBody(body) {
     start,
     actionViews: isShortCase ? false : body.actionViews !== false,
     autoOpen: body.autoOpen === true,
+    initialRegions:
+      body.initialRegions && typeof body.initialRegions === 'object' && !Array.isArray(body.initialRegions)
+        ? body.initialRegions
+        : null,
     source: typeof body.source === 'string' ? body.source : 'api',
   };
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
 class WidgetBridgeServer {
@@ -812,6 +821,66 @@ class WidgetBridgeServer {
     this.active = null;
     this.lastSummary = null;
     this.launchChain = Promise.resolve();
+    this.pinsPath = path.join(opts.qaRoot, 'pinned-widgets.json');
+    this.pins = this._loadPins();
+  }
+
+  _loadPins() {
+    try {
+      if (fs.existsSync(this.pinsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.pinsPath, 'utf8'));
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  }
+
+  _savePins() {
+    try {
+      fs.mkdirSync(path.dirname(this.pinsPath), { recursive: true });
+      const tmp = `${this.pinsPath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.pins, null, 2), 'utf8');
+      fs.renameSync(tmp, this.pinsPath);
+    } catch (err) {
+      this.log(`[pin save error] ${err.message}`);
+    }
+  }
+
+  async _handlePinEvent(session, payload) {
+    const id = String(payload?.id || session.spec.id || `pin-${session.id}`).slice(0, 128);
+    const enriched = {
+      ...payload,
+      id,
+      sessionId: session.id,
+      title: String(payload?.title || session.spec.label || '工具卡').slice(0, 40),
+      request: String(payload?.request || session.spec.request || '').slice(0, 2000),
+      actionViews: session.spec.actionViews,
+      regions: { ...session.mountedSrc },
+      updatedAt: Date.now(),
+    };
+    if (typeof enriched.p !== 'number' && typeof session.startValue === 'number') {
+      enriched.p = session.startValue;
+    }
+    const idx = this.pins.findIndex((item) => item.id === id);
+    if (idx >= 0) this.pins[idx] = { ...this.pins[idx], ...enriched };
+    else this.pins.unshift(enriched);
+    this.pins = this.pins.slice(0, 48);
+    this._savePins();
+    this.log(`[session ${session.id}] pinned id=${id} title=${JSON.stringify(enriched.title)} regions=${JSON.stringify(Object.keys(enriched.regions))}`);
+    try {
+      const cmd = `content call --uri content://org.agentos.agent.pinned-panels --method upsert --arg ${shellQuote(JSON.stringify(enriched))}`;
+      await this.adb.run(['shell', cmd], { check: false, timeout: 10000 });
+    } catch (err) {
+      this.log(`[pin sync warn] ${err.message}`);
+    }
+  }
+
+  _handleUnpinEvent(session, id) {
+    const key = String(id || '').trim();
+    if (!key) return;
+    this.pins = this.pins.filter((item) => item.id !== key);
+    this._savePins();
+    this.log(`[session ${session.id}] unpinned id=${key}`);
   }
 
   log(msg) {
@@ -835,12 +904,14 @@ class WidgetBridgeServer {
             state: cur.state,
             turn: cur.turn,
             revision: cur.revision,
+            prefetchReady: !!cur.prefetchReady,
             pill: cur.pill,
             lastTimings: cur.lastTimings,
             lastError: cur.lastError,
             startedAt: cur.startedAt,
           }
         : null,
+      pinnedCount: this.pins.length,
       lastSummary: this.lastSummary,
     };
   }
@@ -880,10 +951,12 @@ class WidgetBridgeServer {
     await this.compiler.ensureStarted();
 
     const sessionId = crypto.randomBytes(6).toString('hex');
+    const cardId = spec.id || `pin-${sessionId}`;
     const abort = new AbortController();
     const session = {
       id: sessionId,
-      spec,
+      cardId,
+      spec: { ...spec, id: cardId },
       abort,
       lane: null,
       state: 'arming',
@@ -891,19 +964,40 @@ class WidgetBridgeServer {
       turn: 0,
       revision: 0,
       startValue: spec.start,
+      mountedSrc: {},
+      prefetchReady: false,
       lastTimings: null,
       lastError: null,
       startedAt: new Date().toISOString(),
     };
     this.active = session;
 
-    const sockName = await this.adb.launchHost();
-    const lane = new DeviceLane(this.adb, sockName);
-    session.lane = lane;
-    await lane.connect();
+    let sockName;
+    let lane;
+    try {
+      sockName = await this.adb.launchHost();
+      lane = new DeviceLane(this.adb, sockName);
+      session.lane = lane;
+      await lane.connect();
+    } catch (err) {
+      if (this.active === session) this.active = null;
+      await lane?.close().catch(() => {});
+      throw err;
+    }
 
     const trigger = {
-      widgets: [{ label: spec.label, x: spec.x, y: spec.y, bg: spec.bg, fg: spec.fg, shape: spec.shape }],
+      widgets: [{
+        id: cardId,
+        sessionId,
+        label: spec.label,
+        request: spec.request.slice(0, 1000),
+        actionViews: spec.actionViews,
+        x: spec.x,
+        y: spec.y,
+        bg: spec.bg,
+        fg: spec.fg,
+        shape: spec.shape,
+      }],
     };
     await this.adb.write('trigger', JSON.stringify(trigger));
     const buttons = await this.adb.waitButtons(8000);
@@ -961,26 +1055,260 @@ class WidgetBridgeServer {
 
   async _runSessionLoop(session) {
     const { lane, abort, spec } = session;
-    await lane.waitWithIndex((e) => e.type === 'selection' && e.index === 0, 0, 30 * 60 * 1000, abort.signal);
-    session.state = 'generating';
-    this.log(`[session ${session.id}] slot 0 tapped`);
-
     const messages = [{ role: 'system', content: buildSystemGuide(spec.actionViews) }];
-    const mountedSrc = {};
+    const mountedSrc = session.mountedSrc;
     const historyLabels = [];
     let lastActionSerial = 0;
 
-    const pushRegions = async (nextTurn, pending, srcMap, modMap) => {
+    // Watch Pin / Unpin events from FloatService in parallel.
+    const watchPinEvents = (async () => {
+      let idx = 0;
+      while (lane.alive() && !abort.signal.aborted) {
+        try {
+          const { event, index } = await lane.waitWithIndex(
+            (e) => e.type === 'pin' || e.type === 'unpin',
+            idx,
+            30 * 60 * 1000,
+            abort.signal,
+          );
+          idx = index + 1;
+          if (event.type === 'pin') await this._handlePinEvent(session, event.payload || {});
+          else if (event.type === 'unpin') this._handleUnpinEvent(session, event.id);
+        } catch {
+          break;
+        }
+      }
+    })();
+    void watchPinEvents;
+
+    const footerKeysOf = (srcMap) => {
+      const keys = Object.entries(srcMap).filter(([, v]) => String(v).includes('<Next')).map(([k]) => k);
+      return keys;
+    };
+
+    const pushRegions = async (nextTurn, pending, srcMap, modMap, explicitFooter = null) => {
       const startVal = session.startValue ?? 50;
-      const code = buildPatch(0, nextTurn, pending, modMap, startVal);
+      const mergedSrc = { ...mountedSrc, ...srcMap };
+      const footerKeys = explicitFooter ?? footerKeysOf(mergedSrc);
+      const code = buildPatch(0, nextTurn, pending, modMap, startVal, footerKeys);
       const res = await lane.push(code, session.revision + 1, 10000, abort.signal);
       session.revision += 1;
       Object.assign(mountedSrc, srcMap);
       this.log(
-        `[session ${session.id}] patch turn=${nextTurn} rev=${session.revision} pending=${pending} regions=${JSON.stringify(Object.keys(modMap))} bytes=${code.length}`,
+        `[session ${session.id}] patch turn=${nextTurn} rev=${session.revision} pending=${pending} regions=${JSON.stringify(Object.keys(modMap))} footer=${JSON.stringify(footerKeys)} bytes=${code.length}`,
       );
       return res;
     };
+
+    // Eager Prefetch for Turn 1: start DeepSeek streaming + compiling immediately when /widget arrives,
+    // without waiting for the user to tap the floating pill.
+    const prefetch = {
+      queue: [],
+      waiters: [],
+      done: false,
+      error: null,
+      sentAny: false,
+      finalData: null,
+    };
+    const pushQueue = (item) => {
+      prefetch.queue.push(item);
+      while (prefetch.waiters.length) prefetch.waiters.shift()();
+    };
+    const nextQueueItem = () => new Promise((resolve) => {
+      if (prefetch.queue.length || prefetch.done) { resolve(); return; }
+      const onAbort = () => resolve();
+      abort.signal.addEventListener('abort', onAbort, { once: true });
+      prefetch.waiters.push(() => {
+        abort.signal.removeEventListener('abort', onAbort);
+        resolve();
+      });
+    });
+
+    const startTurn1Prefetch = async () => {
+      const turnStart = performance.now();
+      let firstRegionMs = null;
+      // Fast-path when reopening a pinned card with cached MDX region sources.
+      if (spec.initialRegions && Object.keys(spec.initialRegions).length > 0) {
+        try {
+          const validSrc = {};
+          const validMod = {};
+          const effectiveStart = inferStart(session.startValue, spec.initialRegions);
+          for (const [k, v] of Object.entries(spec.initialRegions)) {
+            if (typeof v !== 'string' || !v.trim()) continue;
+            validMod[k] = await this.compiler.compile(v, effectiveStart);
+            validSrc[k] = v;
+          }
+          if (Object.keys(validMod).length > 0 && Object.values(validSrc).some((v) => v.includes('<Scrub'))) {
+            session.startValue = effectiveStart;
+            const totalMs = Math.round(performance.now() - turnStart);
+            const cleaned = Object.entries(validSrc).map(([k, v]) => `${k}: ${v}`).join('\n');
+            const timings = { turn: 1, ttftMs: 0, firstRegionMs: totalMs, totalMs, streamMs: 0, model: 'pinned-cache', regions: Object.keys(validSrc), attempt: 1, prefetched: true };
+            messages.push({ role: 'user', content: buildTurnUserPrompt(1, null, {}, historyLabels, spec) });
+            prefetch.finalData = { srcMap: validSrc, modMap: validMod, startValue: effectiveStart, cleaned, timings };
+            session.prefetchReady = true;
+            this.log(`[session ${session.id}] turn=1 pinned-cache ready in ${totalMs}ms regions=${JSON.stringify(Object.keys(validSrc))}`);
+            pushQueue({ kind: 'final', ...prefetch.finalData });
+            return;
+          }
+        } catch (err) {
+          this.log(`[session ${session.id}] pinned-cache fallback to DeepSeek: ${err.message}`);
+        }
+      }
+
+      const userMsg = buildTurnUserPrompt(1, null, {}, historyLabels, spec);
+      messages.push({ role: 'user', content: userMsg });
+      this.log(`[session ${session.id}] eager prefetch started (DeepSeek Flash)`);
+
+      const sentSrc = {};
+      const sentMod = {};
+      let compileChain = Promise.resolve();
+
+      const enqueuePartial = (prefix) => {
+        compileChain = compileChain.then(async () => {
+          if (abort.signal.aborted) return;
+          let parsed;
+          try { parsed = parseRegions(stripFences(prefix), false); } catch { return; }
+          if (session.startValue === null) {
+            const bounds = extractScrubBounds(parsed);
+            if (bounds) session.startValue = Math.round((bounds.min + bounds.max) / 2);
+          }
+          const batchSrc = {};
+          const batchMod = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v.includes('<Next') || sentSrc[k] === v) continue;
+            try {
+              batchMod[k] = await this.compiler.compile(v, session.startValue ?? 50);
+              batchSrc[k] = v;
+            } catch { continue; }
+          }
+          if (Object.keys(batchMod).length) {
+            Object.assign(sentSrc, batchSrc);
+            Object.assign(sentMod, batchMod);
+            if (firstRegionMs === null) firstRegionMs = Math.round(performance.now() - turnStart);
+            pushQueue({ kind: 'partial', srcMap: batchSrc, modMap: batchMod, startValue: session.startValue ?? 50 });
+          }
+        }).catch(() => {});
+      };
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const gen = await streamDeepSeekChat(
+          this.apiKey,
+          messages,
+          attempt === 0 ? enqueuePartial : null,
+          abort.signal,
+        );
+        await compileChain;
+        try {
+          const compiled = await compileValidatedRegions(
+            gen.text,
+            1,
+            sentSrc,
+            session.startValue,
+            this.compiler,
+            Object.keys(sentSrc).length > 0,
+          );
+          session.startValue = compiled.start;
+          const allSrc = { ...sentSrc, ...compiled.finalSrc };
+          const allMod = { ...sentMod, ...compiled.finalMod };
+          const totalMs = Math.round(performance.now() - turnStart);
+          const timings = {
+            turn: 1,
+            ttftMs: gen.ttftMs,
+            firstRegionMs: firstRegionMs ?? totalMs,
+            totalMs,
+            streamMs: gen.streamMs,
+            model: gen.reportedModel || DEEPSEEK_MODEL,
+            regions: Object.keys(allSrc),
+            attempt: attempt + 1,
+            prefetched: true,
+          };
+          prefetch.finalData = {
+            srcMap: compiled.finalSrc,
+            modMap: compiled.finalMod,
+            allSrc,
+            allMod,
+            startValue: compiled.start,
+            cleaned: compiled.cleaned,
+            timings,
+          };
+          session.prefetchReady = true;
+          this.log(`[session ${session.id}] eager prefetch ready in ${totalMs}ms regions=${JSON.stringify(Object.keys(allSrc))}`);
+          pushQueue({ kind: 'final', ...prefetch.finalData });
+          return;
+        } catch (err) {
+          this.log(`[session ${session.id}] prefetch repair attempt=${attempt + 1} err=${err.message}`);
+          if (attempt === 2) throw err;
+          messages.push({ role: 'assistant', content: stripFences(gen.text) });
+          messages.push({
+            role: 'user',
+            content: `预检未通过，请仅输出修正后的 \`区域名: <JSX>\` 行：${err.message.slice(0, 420)}`,
+          });
+        }
+      }
+    };
+
+    const prefetchTask = startTurn1Prefetch()
+      .catch((err) => { prefetch.error = err; })
+      .finally(() => {
+        prefetch.done = true;
+        while (prefetch.waiters.length) prefetch.waiters.shift()();
+      });
+
+    // Wait for the user to tap the floating pill (while DeepSeek is already generating in parallel!).
+    await lane.waitWithIndex((e) => e.type === 'selection' && e.index === 0, 0, 30 * 60 * 1000, abort.signal);
+    const tapAt = performance.now();
+    session.turn = 1;
+    session.state = 'generating';
+    this.log(`[session ${session.id}] slot 0 tapped (prefetchReady=${session.prefetchReady})`);
+
+    if (prefetch.done && !prefetch.error && prefetch.finalData) {
+      // Zero-wait instant mount! Flush the full Turn 1 card in one single patch.
+      const fd = prefetch.finalData;
+      session.startValue = fd.startValue;
+      await pushRegions(1, false, fd.allSrc || fd.srcMap, fd.allMod || fd.modMap, footerKeysOf(fd.allSrc || fd.srcMap));
+      messages.push({ role: 'assistant', content: fd.cleaned });
+      session.lastTimings = { ...fd.timings, tapToRenderMs: Math.round(performance.now() - tapAt) };
+      session.state = 'ready';
+      this.log(`[session ${session.id}] turn=1 INSTANT-MOUNT tapToRenderMs=${session.lastTimings.tapToRenderMs}`);
+    } else {
+      lane.modelStarted(0, 1);
+      while (true) {
+        if (!prefetch.queue.length && !prefetch.done) await nextQueueItem();
+        if (abort.signal.aborted) return;
+        const item = prefetch.queue.shift();
+        if (!item) {
+          if (prefetch.done) {
+            if (prefetch.error) {
+              await lane.push(Buffer.from('\n;globalThis.__liveFloatFail(0);\n'), session.revision + 1, 5000, abort.signal).catch(() => {});
+              throw prefetch.error;
+            }
+            break;
+          }
+          continue;
+        }
+        if (item.kind === 'partial' && !prefetch.done) {
+          session.startValue = item.startValue;
+          await pushRegions(1, true, item.srcMap, item.modMap);
+          prefetch.sentAny = true;
+        } else if (item.kind === 'final') {
+          session.startValue = item.startValue;
+          const useAll = !prefetch.sentAny && item.allSrc && item.allMod;
+          await pushRegions(
+            1,
+            false,
+            useAll ? item.allSrc : item.srcMap,
+            useAll ? item.allMod : item.modMap,
+            footerKeysOf(item.allSrc || { ...mountedSrc, ...item.srcMap }),
+          );
+          messages.push({ role: 'assistant', content: item.cleaned });
+          session.lastTimings = { ...item.timings, tapToRenderMs: Math.round(performance.now() - tapAt) };
+          session.state = 'ready';
+          this.log(`[session ${session.id}] turn=1 ready tapToRenderMs=${session.lastTimings.tapToRenderMs}`);
+          break;
+        }
+      }
+    }
+    await prefetchTask;
 
     const runTurn = async (nextTurn, clickedLabel) => {
       session.turn = nextTurn;
@@ -1003,10 +1331,6 @@ class WidgetBridgeServer {
           } catch {
             return;
           }
-          if (nextTurn === 1 && session.startValue === null) {
-            const bounds = extractScrubBounds(parsed);
-            if (bounds) session.startValue = Math.round((bounds.min + bounds.max) / 2);
-          }
           const controls = Object.entries(mountedSrc)
             .filter(([, v]) => v.includes('<Scrub'))
             .map(([k]) => k);
@@ -1014,7 +1338,7 @@ class WidgetBridgeServer {
           const batchMod = {};
           for (const [k, v] of Object.entries(parsed)) {
             if (v.includes('<Next') || sentSrc[k] === v || mountedSrc[k] === v) continue;
-            if (nextTurn > 1 && controls.includes(k)) continue;
+            if (controls.includes(k)) continue;
             try {
               batchMod[k] = await this.compiler.compile(v, session.startValue ?? 50);
               batchSrc[k] = v;
@@ -1047,7 +1371,6 @@ class WidgetBridgeServer {
             this.compiler,
             Object.keys(sentSrc).length > 0,
           );
-          if (nextTurn === 1) session.startValue = compiled.start;
           const { partials, finals } = splitIncrementalBatches(compiled.finalSrc);
           if (attempt > 0 && partials.length) {
             for (const k of partials) {
@@ -1092,8 +1415,6 @@ class WidgetBridgeServer {
         }
       }
     };
-
-    await runTurn(1, null);
 
     let cursor = 0;
     while (lane.alive() && !abort.signal.aborted) {
@@ -1185,7 +1506,11 @@ async function main() {
         sendJson(res, 202, result);
         return;
       }
-      if (req.method === 'POST' && url.pathname === '/session/stop') {
+      if (req.method === 'GET' && url.pathname === '/pins') {
+        sendJson(res, 200, { ok: true, items: bridge.pins });
+        return;
+      }
+      if (req.method === 'POST' && (url.pathname === '/session/stop' || url.pathname === '/session/clear')) {
         await bridge.stopActive();
         sendJson(res, 200, { ok: true, status: 'stopped' });
         return;

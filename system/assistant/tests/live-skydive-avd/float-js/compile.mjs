@@ -190,7 +190,7 @@ function compile(input){
     return {issue:'Use View and Text with Next for new actions, or Scrub for local dragging.'};
   if(!interactive&&!partial)return {issue:'Interactive native Pressable needed.'};
   if(overflow)return {issue:'Width plus margins exceeds window. Remove fixed width and outside margins; use paddingHorizontal inside a naturally stretched View.'};
-  const warnings=reviewNative(code,{surface:'home',width:378,height:390});
+  const warnings=reviewNative(code,{surface:'home',width:378,height:480});
   if(warnings.length)return {issue:warnings.slice(0,2).join(' / ')};
   // The desktop checker requires an app host or a control. For read-only prefixes
   // supply a type-only reference to the real host contract, never an invented

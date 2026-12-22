@@ -5,6 +5,12 @@ ENV_FILE="${DEEPSEEK_ENV_FILE:-/Users/haipro/Library/Application Support/DSH-Uni
 HOST="${WIDGET_BRIDGE_HOST:-0.0.0.0}"
 PORT="${WIDGET_BRIDGE_PORT:-18095}"
 SERIAL="${ANDROID_SERIAL:-192.168.1.10:5555}"
+REPO_ROOT="$(cd "$HERE/../../../.." && pwd)"
+PREFIX_DEFAULT="$REPO_ROOT/out/skydive-prefix/prefix.js"
+PREFIX_ARGS=()
+if [ -f "$PREFIX_DEFAULT" ]; then
+  PREFIX_ARGS=(--prefix "$PREFIX_DEFAULT")
+fi
 
 if [ ! -f "$ENV_FILE" ]; then
   echo "DeepSeek env file not found: $ENV_FILE" >&2
@@ -12,4 +18,4 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 
 exec node --env-file="$ENV_FILE" "$HERE/widget_bridge.mjs" \
-  --host "$HOST" --port "$PORT" --serial "$SERIAL" "$@"
+  --host "$HOST" --port "$PORT" --serial "$SERIAL" "${PREFIX_ARGS[@]}" "$@"

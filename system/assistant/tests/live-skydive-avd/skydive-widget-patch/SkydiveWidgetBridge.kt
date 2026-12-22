@@ -12,13 +12,15 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.agentos.agent.home.panels.PinnedWidget
 import org.agentos.agent.live.auth.str
 import org.agentos.agent.live.local.LanPermission
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Dispatches Skydive `@taku widget` placements to the Mac mini DeepSeek+MDX bridge,
- * which compiles incremental MDX regions and arms the LiveFloat overlay pill on this device.
+ * Dispatches Skydive `@taku widget` placements, clears, and pinned-panel reopens to the Mac mini
+ * DeepSeek+MDX bridge, which compiles incremental MDX regions and drives the LiveFloat overlay on this device.
  */
 internal object SkydiveWidgetBridge {
     private const val TAG = "SkydiveWidgetBridge"
@@ -88,6 +90,75 @@ internal object SkydiveWidgetBridge {
                 throw rejected
             } catch (error: Exception) {
                 Log.w(TAG, "widget bridge failed: ${error.javaClass.simpleName}: ${error.message}")
+                throw SkydiveRejected("widget bridge unreachable at $baseUrl (${error.javaClass.simpleName})")
+            }
+        }
+
+    suspend fun reopenPinned(
+        context: Context,
+        widget: PinnedWidget,
+    ): String =
+        withContext(Dispatchers.IO) {
+            if (!LanPermission.granted(context)) {
+                throw SkydiveRejected("local network permission is not granted")
+            }
+            val baseUrl = endpoint(context)
+            val body = JSONObject().apply {
+                put("id", widget.id)
+                put("label", widget.title.take(10))
+                put("request", widget.request.ifBlank { "重新打开工具卡：${widget.title}" })
+                put("actionViews", widget.actionViews)
+                put("x", 0.5)
+                put("y", 0.22)
+                put("autoOpen", true)
+                put("source", "panel-pin")
+                if (widget.p != null && widget.p.isFinite()) put("start", widget.p)
+                if (widget.regionsJson.isNotBlank()) {
+                    runCatching { JSONObject(widget.regionsJson) }.getOrNull()?.let {
+                        put("initialRegions", it)
+                    }
+                }
+            }.toString()
+            val req =
+                Request.Builder()
+                    .url("$baseUrl/widget")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            try {
+                client.newCall(req).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) {
+                        val err = runCatching { JSONObject(text).optString("error").takeIf { it.isNotBlank() } }.getOrNull()
+                        throw SkydiveRejected(err ?: "HTTP ${res.code}")
+                    }
+                    "已打开工具卡：${widget.title}"
+                }
+            } catch (rejected: SkydiveRejected) {
+                throw rejected
+            } catch (error: Exception) {
+                Log.w(TAG, "reopen pinned failed: ${error.javaClass.simpleName}: ${error.message}")
+                throw SkydiveRejected("桥接不可达 (${error.javaClass.simpleName})")
+            }
+        }
+
+    suspend fun clear(context: Context): String =
+        withContext(Dispatchers.IO) {
+            val baseUrl = endpoint(context)
+            val req =
+                Request.Builder()
+                    .url("$baseUrl/session/stop")
+                    .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            try {
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) throw SkydiveRejected("widget clear HTTP ${res.code}")
+                    Log.i(TAG, "widget cleared http=${res.code}")
+                    "Floating widget card and pill cleared completely."
+                }
+            } catch (rejected: SkydiveRejected) {
+                throw rejected
+            } catch (error: Exception) {
+                Log.w(TAG, "widget clear failed: ${error.javaClass.simpleName}: ${error.message}")
                 throw SkydiveRejected("widget bridge unreachable at $baseUrl (${error.javaClass.simpleName})")
             }
         }
