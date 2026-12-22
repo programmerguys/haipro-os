@@ -30,6 +30,10 @@
  * /system_ext/etc/haipro/hot-bundle-trust.json lists. The key never leaves this Mac; only its signature does.
  */
 import childProcess from 'node:child_process';
+import {Buffer} from 'node:buffer';
+import {createHash, randomBytes} from 'node:crypto';
+import {promisify} from 'node:util';
+import {createInterface} from 'node:readline';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -188,7 +192,30 @@ function sh(cmd, args, opts = {}) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-class Device {
+// HotInboxDebouncer recognises this proof of a complete delivery. The digest
+// covers the exact signed envelope, including its final newline. The device
+// still verifies the signature, rollback index and layer hashes before cutting.
+function atomicDesktopCopy(files, stage) {
+  const delta = files.map(f => path.basename(f)).sort();
+  if (delta.length !== 2 || delta[0] !== 'manifest.json' || delta[1] !== 'overlay.hbc') {
+    throw new Error('unexpected-desktop-delta');
+  }
+  const manifest = files.find(f => path.basename(f) === 'manifest.json');
+  const digest = createHash('sha256').update(fs.readFileSync(manifest)).digest('hex');
+  const names = ['overlay.hbc', '.atomic', 'manifest.json'];
+  const parts = names.map(name => name + '.part').join(' ');
+  // Single writer, set -e. Prepare and label *all* parts before any rename.
+  // Refuse a pending manifest or another writer's data, including dangling links.
+  return `test ! -L ${INBOX}; cd ${INBOX}; umask 077; ` +
+    `for f in manifest.json overlay.hbc ${parts}; do test ! -e "$f"; test ! -L "$f"; done; ` +
+    `test ! -L .atomic; test ! -d .atomic; trap 'rm -f ${parts}; rm -rf ${stage}' EXIT; ` +
+    `rm -f last_result.json; cp ${stage}/overlay.hbc overlay.hbc.part; ` +
+    `printf '%s' ${digest} > .atomic.part; cp ${stage}/manifest.json manifest.json.part; ` +
+    `chown $u:$u ${parts}; chcon $ctx ${parts}; ` +
+    names.map(n => `mv ${n}.part ${n}`).join('; ');
+}
+
+export class Device {
   constructor(serial) {
     this.serial = serial;
     this.root = null;
@@ -205,7 +232,16 @@ class Device {
       this.root = id === '0' ? 'direct' : 'su';
     }
     const cmd = this.root === 'direct' ? script : `su 0 sh -c ${quote(script)}`;
-    return this.adb(['shell', cmd], opts);
+    return this.adb(opts.input ? ['shell','-T',cmd] : ['shell', cmd], opts);
+  }
+
+  // Only for the read-only snapshot after synchronous device initialization.
+  async inspectShell(script) {
+    if (this.root === null) throw new Error('unverified-shell');
+    const cmd = this.root === 'direct' ? script : `su 0 sh -c ${quote(script)}`;
+    const r = await promisify(childProcess.execFile)('adb',
+      ['-s', this.serial, 'shell', cmd], {encoding:'utf8',timeout:8000});
+    return r.stdout;
   }
 
   readJson(file) {
@@ -244,24 +280,46 @@ class Device {
   }
 
   /** Stage under /data/local/tmp, then copy into the inbox as the app (owner + SELinux label), manifest last. */
-  deliver(files) {
-    const stage = `/data/local/tmp/hotpush-${process.pid}`;
-    this.rootShell(`rm -rf ${stage}; mkdir -p ${stage}`);
+  deliver(files, {desktopOverlay = false} = {}) {
+    const compact = desktopOverlay && this.serial === 'emulator-5588';
+    const stage = '/data/local/tmp/hotpush-' + (compact ? randomBytes(12).toString('hex') : process.pid);
+    const atomic = compact ? atomicDesktopCopy(files, stage) : null;
+    let receive = '', input;
+    if (atomic) {
+      // The inbox is untouched until both files arrive intact over one ADB pipe.
+      const parts = ['overlay.hbc','manifest.json'].map(n=>fs.readFileSync(files.find(f=>path.basename(f)===n)));
+      if (parts.some(b=>!b.length)) throw new Error('empty-desktop-delta');
+      input = Buffer.concat(parts);
+      const sha = createHash('sha256').update(input).digest('hex');
+      receive = `umask 077; mkdir ${stage}; trap 'rm -rf ${stage}' EXIT; cat > ${stage}/pair; ` +
+        `test "$(sha256sum ${stage}/pair | cut -d' ' -f1)" = "${sha}"; ` +
+        `head -c ${parts[0].length} ${stage}/pair > ${stage}/overlay.hbc; ` +
+        `tail -c ${parts[1].length} ${stage}/pair > ${stage}/manifest.json; `;
+    } else {
+      this.rootShell(`rm -rf ${stage}; mkdir -p ${stage}`);
+      this.adb(['push', ...files, `${stage}/`]);
+    }
     const names = files.map((f) => path.basename(f));
     const ordered = [...names.filter((n) => n !== 'manifest.json'), 'manifest.json'];
-    this.adb(['push', ...files, `${stage}/`]);
-    const copy = ordered.map((n) => `cp ${stage}/${n} ${INBOX}/${n}.part && chown $u:$u ${INBOX}/${n}.part && chcon $ctx ${INBOX}/${n}.part && mv ${INBOX}/${n}.part ${INBOX}/${n}`).join(' && ');
-    this.rootShell(`set -e; ctx=$(stat -c %C ${APP_DATA}); u=$(stat -c %u ${APP_DATA}); mkdir -p ${INBOX}; rm -f ${INBOX}/last_result.json; ` +
+    const copy = atomic ?? (ordered.map((n) => `cp ${stage}/${n} ${INBOX}/${n}.part && chown $u:$u ${INBOX}/${n}.part && chcon $ctx ${INBOX}/${n}.part && mv ${INBOX}/${n}.part ${INBOX}/${n}`).join(' && ') + `; rm -rf ${stage}`);
+    this.rootShell(`set -e; ${receive}ctx=$(stat -c %C ${APP_DATA}); u=$(stat -c %u ${APP_DATA}); mkdir -p ${INBOX}; ` +
+      (atomic ? `trap 'rm -rf ${stage}' EXIT; ` : `rm -f ${INBOX}/last_result.json; `) +
       `if [ ! -e ${SLOTS}/auto_cut ]; then touch ${SLOTS}/auto_cut; chown $u:$u ${SLOTS}/auto_cut; chcon $ctx ${SLOTS}/auto_cut; fi; ` +
-      `${copy}; rm -rf ${stage}`);
+      copy, input ? {input, timeout:15000} : {});
   }
 }
 
+// One status snapshot ties the object ID and dirty bit to the same tree
+// observation. Never invoke an upstream comparison on this hot path.
+export function gitIdentity(status) {
+  const lines=status.split(/\r?\n/);
+  const sha=lines.find(l=>l.startsWith('# branch.oid '))?.slice('# branch.oid '.length);
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha || '')) throw new Error('unknown-source-revision');
+  return {sha, dirty:lines.some(l=>l && !l.startsWith('# '))};
+}
 function gitInfo() {
-  const sha = sh('git', ['rev-parse', 'HEAD'], {cwd: APP_ROOT}).stdout.trim();
-  const dirty = sh('git', ['status', '--porcelain', '--', 'src'], {cwd: APP_ROOT}).stdout.trim() !== '';
-  const common = path.resolve(APP_ROOT, sh('git', ['rev-parse', '--git-common-dir'], {cwd: APP_ROOT}).stdout.trim());
-  return {sha, dirty, mainCheckout: path.dirname(common)};
+  return gitIdentity(sh('git', ['--no-optional-locks', 'status', '--porcelain=v2', '--branch',
+    '--no-ahead-behind', '--', 'src'], {cwd:APP_ROOT}).stdout);
 }
 
 function keyIdOf(key) {
@@ -278,35 +336,88 @@ function readState(work) {
 }
 
 function writeState(work, state) {
-  fs.writeFileSync(path.join(work, 'state.json'), `${JSON.stringify(state, null, 2)}\n`);
+  const tmp=path.join(work, '.state-'+process.pid);
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2)+'\n', {mode:0o600});
+  fs.renameSync(tmp,path.join(work,'state.json'));
+}
+
+/** Session-local private pipe. The writer lock covers every request through its receipt. */
+export async function openOverlaySigner(work, key) {
+  const script=path.join(APP_ROOT,'scripts','live-overlay-signer.py');
+  const child=childProcess.spawn('python3',['-u',script,PUBLISH,work,key],{stdio:['pipe','pipe','ignore']});
+  const exited=new Promise(resolve=>child.once('close',resolve));
+  const lines=createInterface({input:child.stdout,crlfDelay:Infinity})[Symbol.asyncIterator]();
+  let seq=0, dead=false, busy=false;
+  const terminate=()=>{dead=true;child.kill('SIGKILL');};
+  child.on('error',terminate);
+  child.stdin.on('error',terminate);
+  async function read() {
+    const timer=setTimeout(terminate,12000);
+    try {
+      const {value,done}=await lines.next();
+      if(dead || done || !value || value.length>128) throw new Error('signer-offline');
+      return JSON.parse(value);
+    } finally {clearTimeout(timer);}
+  }
+  async function close() {
+    if (!dead) { dead=true; child.stdin.end(); }
+    const timer=setTimeout(terminate,2000);
+    try{await exited;}finally{clearTimeout(timer);}
+  }
+  try {
+    if ((await read()).ready!==true) throw new Error('bad-ready');
+  } catch {terminate();await exited;throw new Error('signer-offline');}
+  return {close, async sign({overlay,buildId,rollbackIndex}) {
+    if(dead||busy)throw new Error('unavailable-signer');
+    const id=++seq;
+    busy=true;
+    try {
+      child.stdin.write(JSON.stringify({id,overlay,buildId,rollbackIndex})+'\n');
+      const reply=await read();
+      if (reply.ok!==true || reply.id!==id) throw new Error('bad-receipt');
+    } catch {
+      terminate();
+      await exited;
+      throw new Error('overlay-signing-failed');
+    } finally {busy=false;}
+  }};
 }
 
 /** Build + sign. Returns {buildId, kind, deliver: [files], buildMs, signMs}. */
-function buildAndSign({work, key, rollbackIndex, state, deviceBuildId, forceFull}) {
+async function buildAndSign({work, key, rollbackIndex, state, deviceBuildId, forceFull, desktop}) {
   const {sha, dirty} = gitInfo();
   const baseBuild = path.join(work, 'base-build');
   const baseSigned = path.join(work, 'base-signed');
   // An overlay only lands on the base this tool pushed, while the phone still runs it or an overlay on it.
   const canOverlay = !forceFull && state.baseBuildId && fs.existsSync(path.join(baseSigned, 'manifest.json')) &&
     [state.baseBuildId, state.lastBuildId].includes(deviceBuildId);
+  if (desktop && !canOverlay) throw new Error('new-base-required');
   const t0 = Date.now();
   if (canOverlay) {
     const out = path.join(work, 'overlay-build');
-    fs.rmSync(out, {recursive: true, force: true});
-    sh('node', [BUILD, '--out', out, '--overlay-from', baseBuild], {cwd: APP_ROOT});
-    const info = JSON.parse(fs.readFileSync(path.join(out, 'build-info.json'), 'utf8'));
-    const buildMs = Date.now() - t0;
+    // Optional, explicitly scoped desktop edit session. A graph miss uses the
+    // normal exporter, and both paths share the original signer and delivery.
+    const warmed = desktop?.compile(state.baseBuildId);
+    if (!warmed) {
+      fs.rmSync(out, {recursive: true, force: true});
+      sh('node', [BUILD, '--out', out, '--overlay-from', baseBuild], {cwd: APP_ROOT});
+    }
+    const info = warmed ? {mode: 'overlay'} : JSON.parse(fs.readFileSync(path.join(out, 'build-info.json'), 'utf8'));
+    const buildMs = warmed ? warmed.ms.total : Date.now() - t0;
     if (info.mode === 'overlay') {
       const buildId = makeBuildId(sha, dirty, Date.now(), 'overlay');
       const signed = path.join(work, 'overlay-signed');
       fs.rmSync(signed, {recursive: true, force: true});
       const t1 = Date.now();
-      sh('python3', [PUBLISH, 'sign-overlay', '--signing-key', key, '--overlay', path.join(out, 'overlay.hbc'), '--base-dir', baseSigned,
+      if (desktop?.sign && warmed) {
+        await desktop.sign({overlay:warmed.filename,buildId,rollbackIndex});
+      } else sh('python3', [PUBLISH, 'sign-overlay', '--signing-key', key, '--overlay', warmed?.filename ?? path.join(out, 'overlay.hbc'), '--base-dir', baseSigned,
         '--build-id', buildId, '--rollback-index', String(rollbackIndex), '--out-dir', signed]);
       const delta = path.join(signed, 'delta');
-      return {buildId, kind: 'overlay', baseBuildId: state.baseBuildId, buildMs, signMs: Date.now() - t1,
+      return {buildId, incremental: warmed?.ms, kind: 'overlay', baseBuildId: state.baseBuildId, buildMs, signMs: Date.now() - t1,
         deliver: fs.readdirSync(delta).map((n) => path.join(delta, n))};
     }
+    if (desktop) throw new Error('new-base-required');
     console.error(`hotpush: overlay not possible (${info.overlayFallback}); pushing a full build`);
     fs.rmSync(baseBuild, {recursive: true, force: true});
     fs.renameSync(out, baseBuild);
@@ -324,6 +435,19 @@ function buildAndSign({work, key, rollbackIndex, state, deviceBuildId, forceFull
     deliver: ['vendor.hbc', 'app.hbc', 'manifest.json'].map((n) => path.join(baseSigned, n))};
 }
 
+/** A slot describes the *current* bundle. Never attribute an older slot's success to this push. */
+export function candidateStatus(after, buildId, outcome) {
+  if (outcome === 'rejected') return 'REJECTED';
+  if (outcome === 'rollback') return 'ROLLED_BACK';
+  if (buildId && after.launch?.buildId === buildId) return after.status ?? null;
+  return null;
+}
+
+export function rolledBack(log, buildId) {
+  return log.split('\n').some(line => line.includes('HotBundle') &&
+    (line.includes(' rollback ') || line.includes(' rolled back ')) && line.includes('(' + buildId + ') ->'));
+}
+
 async function waitForCut(device, {buildId, mark, timeoutMs}) {
   const deadline = Date.now() + timeoutMs;
   let staged = null;
@@ -336,6 +460,7 @@ async function waitForCut(device, {buildId, mark, timeoutMs}) {
       }
     }
     const log = device.adb(['logcat', '-d', '-T', mark, '-s', 'HotBundle'], {allowFail: true}).stdout;
+    if (rolledBack(log, buildId)) return {staged, cut:null, outcome:'rollback'};
     const line = log.split('\n').reverse().find((l) => l.includes(`hot-cut build=${buildId} `));
     if (line) return {staged, cut: parseHotCutLine(line, buildId), outcome: 'cut'};
     if (/inbox parked until the running TRIAL settles/.test(log)) return {staged, cut: null, outcome: 'parked'};
@@ -344,23 +469,49 @@ async function waitForCut(device, {buildId, mark, timeoutMs}) {
   return {staged, cut: null, outcome: staged ? 'held' : 'timeout'};
 }
 
+export function activeCommit(report) {
+  return !!report.buildId && report.status === 'COMMITTED' && report.activeBuildId === report.buildId &&
+    report.outcome === 'cut' && !!report.pidBefore && report.pidBefore === report.pidAfter &&
+    Number.isFinite(report.firstFrameMs) && report.firstFrameMs >= 0;
+}
+
+export function withWriterLock(work, action) {
+  const lock = path.join(work,'.writer.lock');
+  const fd = fs.openSync(lock, 'wx', 0o600);
+  fs.writeFileSync(fd,String(process.pid));
+  fs.closeSync(fd);
+  return Promise.resolve().then(action).finally(() => fs.unlinkSync(lock));
+}
+
 export async function pushOnce(args, ctx) {
-  const {device, work, key} = ctx;
+  return withWriterLock(ctx.work, () => publish(args,ctx));
+}
+
+async function publish(args, ctx) {
+  const {device, work, key, desktop} = ctx;
   const t0 = Date.now();
-  const before = device.readJson(`${SLOTS}/active_slot.json`) || {};
-  const pidBefore = device.pid();
-  const screen = device.wakefulness();
+  const snapshot = await desktop?.inspect();
+  const inspected = Date.now();
+  const before = snapshot?.slot ?? device.readJson(`${SLOTS}/active_slot.json`) ?? {};
+  const pidBefore = snapshot?.pid ?? device.pid();
+  const screen = snapshot?.screen ?? device.wakefulness();
   const rollbackIndex = nextRollbackIndex(before);
   const state = readState(work);
-  const built = buildAndSign({work, key, rollbackIndex, state, deviceBuildId: before.launch?.buildId ?? null, forceFull: args.full});
-  const mark = device.logMark();
+  if (desktop && state.lastBuildId !== before.launch?.buildId) throw new Error('stale-device');
+  desktop?.prepareSource();
+  const buildStart = Date.now();
+  const built = await buildAndSign({work, key, rollbackIndex, state, deviceBuildId: before.launch?.buildId ?? null, forceFull: args.full, desktop});
+  const verifiedStart = Date.now();
+  const mark = desktop ? desktop.verify(snapshot) : device.logMark();
   const t1 = Date.now();
-  device.deliver(built.deliver);
+  if (desktop) desktop.dispatch(built.buildId);
+  device.deliver(built.deliver, {desktopOverlay: !!desktop && built.kind === 'overlay'});
   const deliverMs = Date.now() - t1;
   const wait = await waitForCut(device, {buildId: built.buildId, mark, timeoutMs: args.timeoutMs});
   const after = device.readJson(`${SLOTS}/active_slot.json`) || {};
   const report = {
-    status: after.launch?.buildId === built.buildId ? after.status : wait.outcome === 'rejected' ? 'REJECTED' : after.status ?? null,
+    status: candidateStatus(after, built.buildId, wait.outcome),
+    activeBuildId: after.launch?.buildId ?? null,
     outcome: wait.outcome,
     buildId: built.buildId,
     kind: built.kind,
@@ -376,17 +527,21 @@ export async function pushOnce(args, ctx) {
     fullyDrawnMs: null,
     deliveryBytes: built.deliver.reduce((n, f) => n + fs.statSync(f).size, 0),
     ms: {build: built.buildMs, sign: built.signMs, deliver: deliverMs, total: Date.now() - t0},
+    ...(desktop ? {incremental: built.incremental ?? null, host: {
+      inspectAndCheck:inspected-t0, prepare:buildStart-inspected, buildAndSign:verifiedStart-buildStart,
+      recheck:t1-verifiedStart, waiting: Date.now()-t1-deliverMs,
+    }} : {}),
     segments: wait.cut,
     staged: wait.staged,
   };
   if (wait.outcome === 'held') {
-    report.hint = `staged, but no first frame within ${args.timeoutMs} ms (screen ${screen ?? 'unknown'}): the cut and its COMMIT finish once Home is on screen`;
+    report.hint = `staged, but no first frame within ${args.timeoutMs} ms (screen ${screen ?? 'unknown'}): check the active slot and Home before retrying`;
   }
   if (wait.outcome === 'parked') report.hint = 'the phone is still on TRIAL with an earlier push; it stages this one once that settles';
-  if (wait.outcome === 'cut' || wait.outcome === 'held') {
+  if (desktop ? activeCommit(report) : (report.status === 'COMMITTED' || report.status === 'TRIAL')) {
     writeState(work, {...state, baseBuildId: built.baseBuildId, lastBuildId: built.buildId, serial: args.serial});
   }
-  console.log(JSON.stringify(report));
+  if (!desktop) console.log(JSON.stringify(report));
   return report;
 }
 
@@ -405,7 +560,8 @@ async function main() {
   if (!/\bdevice$/m.test(device.adb(['get-state'], {allowFail: true}).stdout)) throw new Error(`adb device ${args.serial} is not connected (adb connect ${args.serial})`);
   const work = path.resolve(args.work || path.join(os.homedir(), '.cache', 'haipro-hotpush', args.serial.replace(/[^\w.-]/g, '_')));
   fs.mkdirSync(work, {recursive: true});
-  const {mainCheckout} = gitInfo();
+  const common = path.resolve(APP_ROOT, sh('git', ['rev-parse', '--git-common-dir'], {cwd: APP_ROOT}).stdout.trim());
+  const mainCheckout = path.dirname(common);
   const picked = pickSigningKey(signingKeyCandidates({flag: args.signingKey, mainCheckout}),
     {exists: (f) => fs.existsSync(f), keyIdOf, trustedIds: device.trustedKeyIds()});
   console.error(`hotpush: ${args.serial}, key ${picked.keyId}${picked.trusted ? ' (trusted by the phone)' : ' (phone trust not readable)'}, work ${work}`);

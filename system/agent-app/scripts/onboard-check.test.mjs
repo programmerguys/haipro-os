@@ -37,13 +37,16 @@ test('allows inline media, photo attribution, ordinary text and explicit answers
   assert.equal(check(source, {question: true}), null);
 });
 
-test('no arbitrary module graph, native calls, network or code loading', () => {
+test('setup can request OS permissions or open system settings with the real API', () => {
+  const code = 'import {Linking,PermissionsAndroid} from "react-native";\n' +
+    done.replace('onPress={enter}', 'onPress={async () => {await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA); await Linking.openSettings(); enter();}}');
+  assert.equal(check(code),null);
+  assert.match(check(code.replace('openSettings()', 'notAvailable()')), /TS2339/);
+});
+
+test('reject missing modules, invalid contracts and disabled type checks', () => {
   for (const code of [
-    'import "unapproved";', 'import {bindOnboard} from "./contract";', 'export * from "./elsewhere";',
-    'import {NativeModules as modules} from "react-native";', 'import {Linking} from "react-native";',
-    'import {SvgUri} from "react-native-svg";', 'import("other");', 'require("other");',
-    'eval("foo")', 'new Function("foo");', 'fetch("foo");', 'globalThis["fetch"]("foo");',
-    'const uri = "https://example.invalid";', 'const uri = "file:///example";', 'const uri = "livephoto:p1";',
+    'import {x} from "does-not-exist";', 'import {bindOnboard} from "./contract";', 'export * from "./elsewhere";',
     '// @ts-nocheck', '/// <reference path="other.ts" />',
   ]) {
     assert.ok(check(code + '\n' + done), code);
@@ -91,18 +94,79 @@ test('desktop mounts a function of any name with real host props, without setup 
   ].join('\n'), {desktop: true}), null);
 });
 
-test('desktop rejects static screens, wrong props and unsafe imports', () => {
+test('desktop rejects static screens and wrong props', () => {
   for (const node of ['<Text>apps</Text>', '<Pressable onPress={() => {}}/>']) {
     assert.match(check(desktopHeader + '\nexport default ({apps}: DesktopProps) => ' + node + ';', {desktop: true}), /可互动/);
   }
   for (const source of [
     done, desktop.replace('import type', 'import'), desktop.replace('./desktopContract', '../livehome/desktopContract'),
-    desktop.replace('DesktopProps', 'OnboardProps'), 'import {Linking} from "react-native";\n' + desktop,
-    'fetch("test");\n' + desktop, 'import("./HomeBridge");\n' + desktop,
+    desktop.replace('DesktopProps', 'OnboardProps'),
   ]) {
     assert.ok(check(source, {desktop: true}));
   }
   assert.match(check(desktop.replace('openApp(a.packageName)', 'openApp(44)'), {desktop: true}), /TS2345/);
   assert.match(check(desktop.replace('export default', 'export'), {desktop: true}), /默认导出.*DesktopProps/);
   assert.ok(check(desktop));
+});
+
+test('review detects a dark label on a dark button and leaves dynamic colors to the host', () => {
+  const screen = done.replace('Image, Pressable', 'Image, StyleSheet, Pressable')
+    .replace('<Pressable ', '<Pressable style={styles.button} ')
+    .replace('<Text>', '<Text style={styles.ink}>')
+    + "\nconst styles=StyleSheet.create({button:{backgroundColor:'#252525'},ink:{color:'#161616'}});";
+  assert.match(check(screen, {review:true}), /文字 #161616 与背景 #252525/);
+  assert.equal(check(screen), null);
+  assert.equal(check(screen.replace('#161616','#FAFAFA'), {review:true}), null);
+  assert.equal(check(screen.replace("color:'#161616'", "color:Math.random() > .5 ? '#161616' : '#FFFFFF'"), {review:true}), null);
+});
+
+test('preparation supports RN absolute fill only for the imported style API and rechecks other errors', () => {
+  const src = done.replace('Image, Pressable', 'Image, StyleSheet, Pressable')
+    .replace('<Pressable ', '<Pressable style={{...StyleSheet.absoluteFillObject}} ');
+  const output = [];
+  const prepared = code => output.push(code);
+  assert.match(check(src),/TS2551/);
+  assert.equal(check(src, {prepared,review:true}), null);
+  assert.deepEqual(output,[src.replace('absoluteFillObject','absoluteFill')]);
+  assert.ok(check(src.replace('return <','const bad: number = false; return <'),{prepared}));
+  assert.ok(check(src.replace('return <','const StyleSheet = {absoluteFill: {}}; return <'),{prepared}));
+  assert.equal(output.length,1);
+});
+
+test('inline literal keys preserve their types, and an unknown key still fails', () => {
+  const src = done.replace('  return', '  const metrics = {speed:1}; return')
+    .replace('进入桌面',"{[{key:'speed'}].map(r => metrics[r.key])}");
+  const writes = [];
+  const prepared = code => writes.push(code);
+  assert.match(check(src),/TS7053/);
+  assert.equal(check(src,{prepared}), null);
+  assert.equal(writes[0],src.replace("[{key:'speed'}]", "([{key:'speed'}] as const)"));
+  assert.ok(check(src.replace('{speed:1}', '{other:1}'),{prepared}));
+  assert.equal(writes.length,1);
+});
+
+test('an explicitly empty button is not rescued by a working sibling', () => {
+  const src = "import React from 'react'; import {Pressable} from 'react-native'; import type {DesktopProps} from './desktopContract'; export default function Desktop(p:DesktopProps){return <><Pressable onPress={p.openAllApps}/><Pressable onPress={()=>{/* TODO */}}/></>}";
+  assert.match(check(src,{desktop:true}),/点击事件为空/);
+});
+
+test('programs can compose the kit with checked types', () => {
+  const desktop = "import React from 'react';import {Canvas,Bars} from '../livekit';import type {DesktopProps} from './desktopContract';export default function Desktop(p:DesktopProps){const [selected,select]=React.useState(0);return <Canvas top={p.topInset} bottom={p.bottomInset}><Bars values={[1,2]} selected={selected} onSelect={select}/></Canvas>}";
+  assert.equal(check(desktop,{desktop:true}),null);
+  assert.ok(check(desktop.replace('../livekit','../livekit/not-available'),{desktop:true}));
+  assert.ok(check(desktop.replace('values={[1,2]}', 'values="invalid"'),{desktop:true}));
+  const setup = "import {Label} from '../livekit';\n" + done.replace('<Text>', '<Label>').replace('</Text>', '</Label>');
+  assert.equal(check(setup),null);
+});
+
+test('a Home program can access the OS and create any installed shortcut', () => {
+  const program = desktopHeader + `
+    import {Linking, NativeModules} from 'react-native';
+    import {home} from './HomeBridge';
+    export default (p: DesktopProps) => <>
+      <p.Shortcut id={p.apps[0].packageName} />
+      <Pressable onPress={() => { void home.listApps(); void Linking.openSettings(); void NativeModules; }} />
+    </>;`;
+  assert.equal(check(program, {desktop: true}), null);
+  assert.equal(check(desktopHeader + '\nexport default (p: DesktopProps) => <p.Shortcut id="any.package" />;', {desktop:true}),null);
 });
