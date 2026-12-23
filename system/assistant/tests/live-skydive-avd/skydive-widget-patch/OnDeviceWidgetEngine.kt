@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -188,6 +189,7 @@ internal object OnDeviceWidgetEngine {
         val messages: MutableList<JSONObject> = java.util.Collections.synchronizedList(ArrayList())
         val htmlReadyWaiters = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
         val slotImagesWaiters = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
+        val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
         val rawScreenRef = AtomicReference<Bitmap?>(null)
         val visionJpegRef = AtomicReference<ByteArray?>(null)
         @Volatile var screenCaptureMs: Long? = null
@@ -215,6 +217,9 @@ internal object OnDeviceWidgetEngine {
                 lastError = reason
             }
             recycleScreen()
+            val pendingCalls = ArrayList(activeCalls)
+            activeCalls.clear()
+            pendingCalls.forEach { call -> runCatching { call.cancel() } }
             htmlReadyWaiters.values.forEach { it.cancel() }
             htmlReadyWaiters.clear()
             slotImagesWaiters.values.forEach { it.cancel() }
@@ -819,7 +824,7 @@ internal object OnDeviceWidgetEngine {
             val vis = if (reusePrefix) {
                 val snapshot = synchronized(session.messages) { ArrayList(session.messages) }
                 Log.i(TAG, "[${session.id}] stage2 reusing Stage 1 session prefix (${snapshot.size} msgs, zero image re-upload)")
-                callDeepSeekVisionBoxes(config, visionJpeg = null, slots = stage1.slots, sessionMessages = snapshot)
+                callDeepSeekVisionBoxes(session, config, visionJpeg = null, slots = stage1.slots, sessionMessages = snapshot)
             } else {
                 val visionJpeg = if (cachedJpeg != null) {
                     Log.i(TAG, "[${session.id}] reusing Stage 1 vision jpeg bytes=${cachedJpeg.size} prepMs=${visionPrepMs}ms")
@@ -832,7 +837,7 @@ internal object OnDeviceWidgetEngine {
                     Log.i(TAG, "[${session.id}] vision jpeg ready ${prep.width}x${prep.height} bytes=${prep.jpegBytes.size} prepMs=${prep.prepMs}ms")
                     prep.jpegBytes
                 }
-                callDeepSeekVisionBoxes(config, visionJpeg = visionJpeg, slots = stage1.slots, sessionMessages = null)
+                callDeepSeekVisionBoxes(session, config, visionJpeg = visionJpeg, slots = stage1.slots, sessionMessages = null)
             }
             visionMs = vis.visionMs
             visionModel = vis.model
@@ -948,7 +953,9 @@ internal object OnDeviceWidgetEngine {
 
         var lastErr: Exception? = null
         for (attempt in 0 until 3) {
-            val gen = streamDeepSeekChat(config, session.messages, maxTokens = 4096)
+            if (session.stopped) throw CancellationException("Session stopped")
+            val gen = streamDeepSeekChat(session, config, session.messages, maxTokens = OnDeviceWidgetProtocol.DEFAULT_MAX_TOKENS)
+            if (session.stopped || gen.cancelled) throw CancellationException("Session stopped")
             try {
                 val (iconMatrix, strippedHtml) = OnDeviceWidgetProtocol.extractAndStripHtmlIcon(gen.text)
                 val html = OnDeviceWidgetProtocol.extractAndValidateHtml(strippedHtml)
@@ -970,6 +977,10 @@ internal object OnDeviceWidgetEngine {
                     .put("slotCount", slots.size)
                     .put("cacheHitTokens", gen.cacheHitTokens ?: JSONObject.NULL)
                     .put("cacheMissTokens", gen.cacheMissTokens ?: JSONObject.NULL)
+                    .put("completionTokens", gen.completionTokens ?: JSONObject.NULL)
+                    .put("reasoningTokens", gen.reasoningTokens ?: JSONObject.NULL)
+                    .put("reasoningChars", gen.reasoningChars)
+                    .put("finishReason", gen.finishReason ?: JSONObject.NULL)
                     .put("totalTokens", gen.totalTokens ?: JSONObject.NULL)
                 return Stage1Result(
                     turn = nextTurn,
@@ -978,10 +989,12 @@ internal object OnDeviceWidgetEngine {
                     slots = slots,
                     timings = timings,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastErr = e
                 Log.w(TAG, "[${session.id}] html repair attempt=${attempt + 1} err=${e.message}")
-                if (attempt == 2) break
+                if (attempt == 2 || session.stopped) break
                 session.messages.add(
                     JSONObject().put("role", "assistant").put("content", OnDeviceWidgetProtocol.stripFences(gen.text).take(12_000)),
                 )
@@ -1003,20 +1016,32 @@ internal object OnDeviceWidgetEngine {
         val reportedModel: String?,
         val cacheHitTokens: Int? = null,
         val cacheMissTokens: Int? = null,
+        val completionTokens: Int? = null,
+        val reasoningTokens: Int? = null,
+        val reasoningChars: Int = 0,
+        val finishReason: String? = null,
         val totalTokens: Int? = null,
+        val cancelled: Boolean = false,
     )
 
     private fun streamDeepSeekChat(
+        session: ActiveSession,
         config: DeepSeekWidgetConfig,
         messages: List<JSONObject>,
         maxTokens: Int,
     ): StreamGenResult {
+        if (session.stopped) throw CancellationException("Session stopped before stream start")
         val t0 = SystemClock.elapsedRealtime()
         var ttftMs: Long? = null
         var reportedModel: String? = null
         var cacheHitTokens: Int? = null
         var cacheMissTokens: Int? = null
+        var completionTokens: Int? = null
+        var reasoningTokens: Int? = null
+        var reasoningChars = 0
+        var finishReason: String? = null
         var totalTokens: Int? = null
+        var cancelled = false
         val msgArray = JSONArray()
         synchronized(messages) {
             for (m in messages) msgArray.put(m)
@@ -1039,38 +1064,74 @@ internal object OnDeviceWidgetEngine {
             .post(bodyJson.toRequestBody(JSON_MEDIA.toMediaType()))
             .build()
 
-        val full = StringBuilder(8192)
-        streamHttp.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) {
-                val errBody = res.body?.string().orEmpty().take(240)
-                throw IOException("DeepSeek API HTTP ${res.code}: $errBody")
+        val full = StringBuilder(4096)
+        val call = streamHttp.newCall(req)
+        session.activeCalls.add(call)
+        try {
+            if (session.stopped) {
+                call.cancel()
+                throw CancellationException("Session stopped")
             }
-            val body = res.body ?: throw IOException("Empty DeepSeek response body")
-            BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { br ->
-                while (true) {
-                    val rawLine = br.readLine() ?: break
-                    val line = rawLine.trim()
-                    if (!line.startsWith("data:")) continue
-                    val data = line.removePrefix("data:").trim()
-                    if (data.isEmpty() || data == "[DONE]") continue
-                    val payload = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                    val model = payload.optString("model", "").trim()
-                    if (model.isNotEmpty()) reportedModel = model
-                    payload.optJSONObject("usage")?.let { usage ->
-                        if (usage.has("prompt_cache_hit_tokens")) cacheHitTokens = usage.optInt("prompt_cache_hit_tokens")
-                        if (usage.has("prompt_cache_miss_tokens")) cacheMissTokens = usage.optInt("prompt_cache_miss_tokens")
-                        if (usage.has("total_tokens")) totalTokens = usage.optInt("total_tokens")
+            call.execute().use { res ->
+                if (!res.isSuccessful) {
+                    val errBody = res.body?.string().orEmpty().take(240)
+                    throw IOException("DeepSeek API HTTP ${res.code}: $errBody")
+                }
+                val body = res.body ?: throw IOException("Empty DeepSeek response body")
+                BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { br ->
+                    while (true) {
+                        if (session.stopped || call.isCanceled()) {
+                            cancelled = true
+                            break
+                        }
+                        val rawLine = br.readLine() ?: break
+                        val line = rawLine.trim()
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data.isEmpty() || data == "[DONE]") continue
+                        val payload = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                        val model = payload.optString("model", "").trim()
+                        if (model.isNotEmpty()) reportedModel = model
+                        payload.optJSONObject("usage")?.let { usage ->
+                            if (usage.has("prompt_cache_hit_tokens")) cacheHitTokens = usage.optInt("prompt_cache_hit_tokens")
+                            if (usage.has("prompt_cache_miss_tokens")) cacheMissTokens = usage.optInt("prompt_cache_miss_tokens")
+                            if (usage.has("completion_tokens")) completionTokens = usage.optInt("completion_tokens")
+                            usage.optJSONObject("completion_tokens_details")?.let { details ->
+                                if (details.has("reasoning_tokens")) reasoningTokens = details.optInt("reasoning_tokens")
+                            }
+                            if (usage.has("total_tokens")) totalTokens = usage.optInt("total_tokens")
+                        }
+                        val choices = payload.optJSONArray("choices") ?: continue
+                        if (choices.length() == 0) continue
+                        val choice0 = choices.optJSONObject(0) ?: continue
+                        val fr = choice0.optString("finish_reason", "").trim()
+                        if (fr.isNotEmpty() && fr != "null") finishReason = fr
+                        val deltaObj = choice0.optJSONObject("delta") ?: continue
+                        val reasoningDelta = deltaObj.optString("reasoning_content", "")
+                        if (reasoningDelta.isNotEmpty()) reasoningChars += reasoningDelta.length
+                        val delta = deltaObj.optString("content", "")
+                        if (delta.isEmpty()) continue
+                        if (ttftMs == null) ttftMs = SystemClock.elapsedRealtime() - t0
+                        full.append(delta)
                     }
-                    val choices = payload.optJSONArray("choices") ?: continue
-                    if (choices.length() == 0) continue
-                    val delta = choices.optJSONObject(0)?.optJSONObject("delta")?.optString("content", "").orEmpty()
-                    if (delta.isEmpty()) continue
-                    if (ttftMs == null) ttftMs = SystemClock.elapsedRealtime() - t0
-                    full.append(delta)
                 }
             }
+        } catch (e: IOException) {
+            if (session.stopped || call.isCanceled()) {
+                cancelled = true
+                Log.i(TAG, "[${session.id}] stream cancelled cleanly after ${SystemClock.elapsedRealtime() - t0}ms")
+                throw CancellationException("DeepSeek stream cancelled")
+            }
+            throw e
+        } finally {
+            session.activeCalls.remove(call)
         }
-        Log.i(TAG, "stream usage hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} total=${totalTokens ?: "?"}")
+        Log.i(
+            TAG,
+            "[${session.id}] stream usage hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} " +
+                "completion=${completionTokens ?: "?"} reasoning=${reasoningTokens ?: "?"} reasoningChars=$reasoningChars " +
+                "total=${totalTokens ?: "?"} finish=${finishReason ?: "?"} cancelled=$cancelled ms=${SystemClock.elapsedRealtime() - t0}",
+        )
         return StreamGenResult(
             text = full.toString(),
             ttftMs = ttftMs,
@@ -1078,7 +1139,12 @@ internal object OnDeviceWidgetEngine {
             reportedModel = reportedModel,
             cacheHitTokens = cacheHitTokens,
             cacheMissTokens = cacheMissTokens,
+            completionTokens = completionTokens,
+            reasoningTokens = reasoningTokens,
+            reasoningChars = reasoningChars,
+            finishReason = finishReason,
             totalTokens = totalTokens,
+            cancelled = cancelled,
         )
     }
 
@@ -1093,11 +1159,13 @@ internal object OnDeviceWidgetEngine {
     )
 
     private fun callDeepSeekVisionBoxes(
+        session: ActiveSession,
         config: DeepSeekWidgetConfig,
         visionJpeg: ByteArray?,
         slots: List<WidgetSlot>,
         sessionMessages: List<JSONObject>?,
     ): VisionBoxResult {
+        if (session.stopped) throw CancellationException("Session stopped before vision call")
         val t0 = SystemClock.elapsedRealtime()
         val reusePrefix = !sessionMessages.isNullOrEmpty()
         val promptText = OnDeviceWidgetProtocol.buildVisionBoxesUserPrompt(slots, reuseSessionScreenshot = reusePrefix)
@@ -1128,8 +1196,15 @@ internal object OnDeviceWidgetEngine {
 
         var lastErr: Exception? = null
         for (attempt in 0 until 2) {
+            if (session.stopped) throw CancellationException("Session stopped")
+            val call = visionHttp.newCall(req)
+            session.activeCalls.add(call)
             try {
-                visionHttp.newCall(req).execute().use { res ->
+                if (session.stopped) {
+                    call.cancel()
+                    throw CancellationException("Session stopped")
+                }
+                call.execute().use { res ->
                     if (!res.isSuccessful) {
                         val errBody = res.body?.string().orEmpty().take(240)
                         throw IOException("DeepSeek Vision HTTP ${res.code}: $errBody")
@@ -1146,10 +1221,12 @@ internal object OnDeviceWidgetEngine {
                     val totalTokens = if (usage != null && usage.has("total_tokens")) usage.optInt("total_tokens") else null
                     val cacheHitTokens = if (usage != null && usage.has("prompt_cache_hit_tokens")) usage.optInt("prompt_cache_hit_tokens") else null
                     val cacheMissTokens = if (usage != null && usage.has("prompt_cache_miss_tokens")) usage.optInt("prompt_cache_miss_tokens") else null
+                    val completionTokens = if (usage != null && usage.has("completion_tokens")) usage.optInt("completion_tokens") else null
                     val model = json.optString("model", config.model).ifBlank { config.model }
                     Log.i(
                         TAG,
-                        "vision usage reusePrefix=$reusePrefix hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} total=${totalTokens ?: "?"}",
+                        "[${session.id}] vision usage reusePrefix=$reusePrefix hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} " +
+                            "completion=${completionTokens ?: "?"} total=${totalTokens ?: "?"} ms=${SystemClock.elapsedRealtime() - t0}",
                     )
                     return VisionBoxResult(
                         found = found,
@@ -1162,12 +1239,18 @@ internal object OnDeviceWidgetEngine {
                     )
                 }
             } catch (e: IOException) {
+                if (session.stopped || call.isCanceled()) {
+                    Log.i(TAG, "[${session.id}] vision request cancelled cleanly")
+                    throw CancellationException("DeepSeek vision cancelled")
+                }
                 lastErr = e
-                if (attempt == 0) {
-                    Log.w(TAG, "vision request retry after IOException: ${e.message}")
+                if (attempt == 0 && !session.stopped) {
+                    Log.w(TAG, "[${session.id}] vision request retry after IOException: ${e.message}")
                     continue
                 }
                 throw e
+            } finally {
+                session.activeCalls.remove(call)
             }
         }
         throw lastErr ?: IOException("DeepSeek Vision failed")

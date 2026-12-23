@@ -669,11 +669,12 @@ def main() -> int:
         '    <domain includeSubdomains="false">192.168.1.4</domain>',
     )
 
-    # 8. Bump versionCode -> 41 and versionName -> 0.5.23-widget6
+    # 8. Bump versionCode -> 42 and versionName -> 0.5.23-widget7
     app_json = agent_app / 'app.json'
     replace_any(
         app_json,
         [
+            '    "version": "0.5.23-widget6",\n',
             '    "version": "0.5.23-widget5",\n',
             '    "version": "0.5.23-widget4",\n',
             '    "version": "0.5.23-widget3",\n',
@@ -681,11 +682,12 @@ def main() -> int:
             '    "version": "0.5.23-widget1",\n',
             '    "version": "0.5.23",\n',
         ],
-        '    "version": "0.5.23-widget6",\n',
+        '    "version": "0.5.23-widget7",\n',
     )
     replace_any(
         app_json,
         [
+            '      "versionCode": 41,\n',
             '      "versionCode": 40,\n',
             '      "versionCode": 39,\n',
             '      "versionCode": 38,\n',
@@ -693,13 +695,14 @@ def main() -> int:
             '      "versionCode": 36,\n',
             '      "versionCode": 35,\n',
         ],
-        '      "versionCode": 41,\n',
+        '      "versionCode": 42,\n',
     )
     app_gradle = agent_app / 'android/app/build.gradle'
     if app_gradle.is_file():
         replace_any(
             app_gradle,
             [
+                '        versionCode 41\n        versionName "0.5.23-widget6"',
                 '        versionCode 40\n        versionName "0.5.23-widget5"',
                 '        versionCode 39\n        versionName "0.5.23-widget4"',
                 '        versionCode 38\n        versionName "0.5.23-widget3"',
@@ -707,7 +710,7 @@ def main() -> int:
                 '        versionCode 36\n        versionName "0.5.23-widget1"',
                 '        versionCode 35\n        versionName "0.5.23"',
             ],
-            '        versionCode 41\n        versionName "0.5.23-widget6"',
+            '        versionCode 42\n        versionName "0.5.23-widget7"',
         )
 
     print('[done] All Skydive widget patches applied.')

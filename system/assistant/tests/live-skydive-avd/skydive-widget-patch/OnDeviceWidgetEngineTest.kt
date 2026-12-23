@@ -222,8 +222,13 @@ class OnDeviceWidgetEngineTest {
             request = "对比屏幕上的高蛋白食材",
             hasScreenshot = true,
         )
-        assertTrue(promptWithImg.contains("已附带当前手机屏幕截图"))
+        assertTrue(promptWithImg.contains("已附当前手机截图"))
         assertTrue(promptWithImg.contains("绝不编造"))
+        assertTrue(promptWithImg.contains("1.4-2.2KB"))
+        assertTrue(promptWithImg.contains("750tokens"))
+        assertTrue(promptWithImg.contains("id"))
+        assertTrue(promptWithImg.contains("query"))
+        assertEquals(2048, OnDeviceWidgetProtocol.DEFAULT_MAX_TOKENS)
 
         val fakeB64 = "/9j/4AAQSkZJRg=="
         val multimodal = OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(promptWithImg, fakeB64)
@@ -245,7 +250,7 @@ class OnDeviceWidgetEngineTest {
             request = "均摊餐费",
             hasScreenshot = false,
         )
-        assertFalse(promptNoImg.contains("已附带当前手机屏幕截图"))
+        assertFalse(promptNoImg.contains("已附当前手机截图"))
 
         val textOnlyNull = OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(promptNoImg, null)
         assertEquals("user", textOnlyNull.getString("role"))
@@ -260,6 +265,8 @@ class OnDeviceWidgetEngineTest {
         assertTrue(prefixPrompt.contains("基于前面已看到的手机屏幕截图"))
         assertTrue(prefixPrompt.contains("egg"))
         assertTrue(prefixPrompt.contains("溏心煮鸡蛋"))
+        assertTrue(OnDeviceWidgetProtocol.EMBEDDED_HTML_WIDGET_GUIDE.contains("1.4–2.2 KB"))
+        assertTrue(OnDeviceWidgetProtocol.EMBEDDED_HTML_WIDGET_GUIDE.contains("500–750 tokens"))
         val standalonePrompt = OnDeviceWidgetProtocol.buildVisionBoxesUserPrompt(slots, reuseSessionScreenshot = false)
         assertTrue(standalonePrompt.contains("手机屏幕视觉定位器"))
     }

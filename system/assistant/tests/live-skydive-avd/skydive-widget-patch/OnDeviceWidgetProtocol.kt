@@ -121,6 +121,7 @@ object OnDeviceWidgetProtocol {
     const val MAX_SLOT_IMAGE_ENTRIES = 8
     const val MAX_SLOTS = 4
     const val SLOT_BOX_MARGIN = 0.03
+    const val DEFAULT_MAX_TOKENS = 2048
     const val VISION_MAX_EDGE = 1280
     const val VISION_JPEG_QUALITY = 75
     const val SLOT_CROP_MAX_EDGE = 280
@@ -613,22 +614,17 @@ object OnDeviceWidgetProtocol {
     ): String {
         if (nextTurn == 1) {
             val screenshotHint = if (hasScreenshot) {
-                "消息已附带当前手机屏幕截图：卡片里的名称、数字、价格、克重、参数等务必以截图中真实内容为准，绝不编造；"
+                "已附当前手机截图，名称/数字/价格/参数以图为准绝不编造。"
             } else {
                 ""
             }
-            return "请为需求「$label」直接生成一个完整、离线可运行、通透极简的单文件 HTML5 互动微应用。" +
+            return "需求「$label」：$request\n" +
                 screenshotHint +
-                "第 1 行先输出 `<!-- icon: 8行8字符用/分隔 -->` 专属点阵图标（`.` 空白、`#` 主墨 #1B1B1B、`*` 橙色强调点 #FF5A1F），" +
-                "紧接着输出 HTML 文档（不要 markdown 代码块，不要外部 CDN，背景透明，默认紧凑 260–380px 高，" +
-                "初始化后调用 window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))）。" +
-                "若截图/需求中有清晰且适合放入卡片的实物/菜品/商品图，" +
-                "可在合适位置放最多 4 个 `<img data-slot=\"id\" data-query=\"中文物体名\" alt=\"中文物体名\" " +
-                "style=\"width:64px;height:64px;border-radius:12px;object-fit:cover;background:rgba(0,0,0,0.06);\" />`" +
-                "（静态直出最优；若用 JS 循环渲染，请同时在对象中写明 `id` 与 `query` 字段；不要填 src，不要外部 URL；无需图片时完全不要放）：\n$request"
+                "按压缩单行模板直出：`<!-- icon: 8行8字符/分隔 -->`（含1–4个`*`橙点且贴合功能）+ 完整离线HTML5（单焦视图/无注释/无代码块/无CDN/单行CSS/精简ES6/目标1.4-2.2KB/≤750tokens/调window.LiveFloat?.ready）。" +
+                "确有适合展示的实物/菜品/商品/封面图时加≤4个`<img data-slot=\"a\" data-query=\"物体特征\" alt=\"物体特征\">`（`id`仅用英文数字，JS渲染对象须含字面键`id`和`query`；禁填src；无需图勿加）。"
         }
-        return "用户点击了交互按钮「${clickedLabel.orEmpty()}」。请基于当前需求「$label」返回升级/切换后的完整自包含 HTML5 单文件文档" +
-            "（仍保持背景透明、无外部 CDN、紧凑一屏、调用 window.LiveFloat?.ready(...)）。不要输出 markdown 代码块或解释。"
+        return "用户点击了交互按钮「${clickedLabel.orEmpty()}」。基于需求「$label」返回更新后的完整自包含紧凑HTML5" +
+            "（无代码块/无CDN/无注释/单行CSS/精简ES6/透明背景/一屏紧凑/调window.LiveFloat?.ready(...)）。"
     }
 
     /**
@@ -678,29 +674,19 @@ object OnDeviceWidgetProtocol {
 
     /** Embedded fallback guide matching `float-js/html-widget.md` if asset loading is unavailable. */
     val EMBEDDED_HTML_WIDGET_GUIDE: String = """
-        Write a refined, minimal, self-contained HTML5 interactive widget for Android LiveFloat WebView following the Taku Feed & Panel Design System.
+        Build a sleek, minimal, self-contained HTML5 widget for Android LiveFloat WebView (Taku Design System).
 
-        Output requirements:
-        - Optional first line (strongly recommended on turn 1): emit `<!-- icon: row1/row2/row3/row4/row5/row6/row7/row8 -->` (EXACTLY 8 rows separated by `/`, EXACTLY 8 chars per row: `.` empty, `#` `#1B1B1B`, `*` `#FF5A1F` accent).
-        - Output ONLY one complete self-contained HTML document starting with `<!DOCTYPE html>` and ending with `</html>`.
-        - Inline ALL CSS and ALL JavaScript. STRICTLY NO external CDN, NO remote images, NO fetch()/XMLHttpRequest.
-        - Do NOT wrap output in markdown code fences.
+        Output rules (<=5s speed target):
+        - Line 1: single-line `<!-- icon: r1/r2/r3/r4/r5/r6/r7/r8 -->` (8 rows × 8 chars: `.` empty, `#` `#1B1B1B`, `*` `#FF5A1F`, 1–4 `*` accent dots).
+        - Line 2+: minified offline HTML (`<!DOCTYPE html>`..`</html>`), NO fences, NO prose, NO comments, NO external CDN/images/fetch().
+        - Single focused view (no extra unrequested tabs). Target 1.4–2.2 KB / 500–750 tokens. Put `<head><style>...</style></head>` on ONE line, concise ES6 `<script>`. Mirror this compactness:
+        <!-- icon: ...**.../..####../.#..#.#./#...*..#/#...*..#/.#....#./..####../........ -->
+        <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>html,body{background:transparent;margin:0;color:#1B1B1B;font:13px/1.3 -apple-system,sans-serif;user-select:none;overflow-x:hidden}.w{padding:10px 14px 12px}.r{display:flex;align-items:center;gap:8px;padding:7px;border-radius:12px;background:rgba(0,0,0,.06);margin-top:6px}.b{border:0;border-radius:99px;padding:5px 10px;background:rgba(0,0,0,.06);font:inherit}.on{background:#FF5A1F;color:#fff}</style></head><body><div class="w">...</div><script>const $=s=>document.querySelector(s),rd=()=>requestAnimationFrame(()=>window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight)));rd();</script></body></html>
 
-        Required <head> meta:
-        - <meta charset="utf-8">
-        - <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-
-        Visual design system:
-        - Transparent background: `html, body { background: transparent; margin: 0; padding: 0; color: #1B1B1B; overflow-x: hidden; }`
-        - Do NOT wrap the whole page in a dark/heavy background slab. Compact single-screen layout (~260px to 380px tall, never `100vh`).
-        - Palette: `#1B1B1B`, `#FF5A1F`, `rgba(0,0,0,0.64)`, `rgba(0,0,0,0.48)`, `rgba(0,0,0,0.06)`, `rgba(0,0,0,0.08)`, `#64CE74`, `#FFC53D`, `#F14E42`.
-        - All user-visible copy must be concise, natural Chinese.
-
-        Host bridge API (window.LiveFloat):
-        - Fast usable v1 first, refine on demand: on turn 1 prioritize delivering a clean, compact, fully working initial version quickly (avoid over-engineering that slows first paint). If a follow-up message arrives in the same session (e.g. bounding-box localization JSON or `Next`/refinement), answer directly and concisely using the existing context.
-        - Turn 1 may include a screenshot of the current phone screen. Always use real names, numbers, prices, weights, and parameters visible in the screenshot — never fabricate them.
-        - Up to 4 optional `<img data-slot="egg" data-query="煮鸡蛋" alt="煮鸡蛋" />` slots (omit `src`) when the screenshot clearly shows real items/dishes/products worth embedding. Host crops them from the original screen and patches via `window.__liveFloatPatchImages(payload)`.
-        - Call `window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))` after layout and dynamic height changes.
-        - Optional `window.LiveFloat?.next("操作名")` for multi-turn follow-up. Do NOT duplicate host header, Pin, or Close buttons.
+        Visual system:
+        - Transparent bg (NO dark/heavy slab), height 240–360px (never 100vh). Palette: `#1B1B1B`, `#FF5A1F`, `rgba(0,0,0,.64)`, `rgba(0,0,0,.48)`, `rgba(0,0,0,.06)`, `rgba(0,0,0,.08)`, `#64CE74`, `#FFC53D`, `#F14E42`. Concise Chinese copy. Do NOT duplicate host header/Pin/Close.
+        - With a screenshot, ALL names/numbers/prices/params MUST match it accurately.
+        - Optional cutout slots (max 4, only for real photos/items/products): `<img data-slot="a" data-query="物体特征" alt="物体特征">` (omit `src`; ASCII `id`, literal `id`/`query` keys in JS arrays). Skip for calculators/timers/drawing/games.
+        - Optional `window.LiveFloat?.next("操作名")`. Respond concisely to same-session follow-ups (bbox JSON/refinement).
     """.trimIndent()
 }
