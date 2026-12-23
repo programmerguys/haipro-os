@@ -292,15 +292,7 @@ def main() -> int:
         '            "放置后回复：后台已自动开始预生成，放好胶囊后只需简短一句话提示用户点黑胶囊打开，不要口头长篇复述卡片内容。\\n" +\n'
         '            "@taku clear_widget = 彻底销毁并关闭当前悬浮工具卡及其入口胶囊（不收纳）。用户要求清空/关掉/关闭/移除卡片或工具卡时调用。\\n" +\n'
     )
-    replace_any(
-        prompts,
-        [
-            prev_v6_blind_block + look_prompt_line,
-            old_widget_prompt_line + old_widget_prompt_line + old_clear_prompt_line + look_prompt_line,
-            old_widget_prompt_line + old_clear_prompt_line + look_prompt_line,
-            old_widget_prompt_line + look_prompt_line,
-            look_prompt_line,
-        ],
+    v7_widget_block = (
         '            "@taku widget {\\"label\\":\\"短标题\\",\\"x\\":X,\\"y\\":Y,\\"request\\":\\"详尽自包含需求\\"} = 在当前屏幕放置端侧生成的透明无重背景、一屏紧凑的自由 HTML5/Canvas 互动卡片胶囊" +\n'
         '            "（带专属 8×8 点阵图标，支持从当前屏幕自动高清裁剪实物图贴入卡片）。" +\n'
         '            "下游卡片引擎会直接看到当前屏幕截图，但仍需要你在 request 中把以下 4 块必要信息写详细（紧凑精炼，≤900字，合法单行JSON且request内避免未转义双引号）：\\n" +\n'
@@ -311,7 +303,22 @@ def main() -> int:
         '            "字段与落点规范：label 为 2–6 个中文字符的直白短标题（如「营养对比」「AA分账」「自由画板」）；" +\n'
         '            "x,y 为图像像素或 0..1 归一化坐标，贴近相关内容边缘，避开顶部系统状态栏（y < 0.08）和底部导航栏（y > 0.88），尽量不遮挡核心正文。\\n" +\n'
         '            "放置后回复：后台已自动开始预生成，放好胶囊后只需简短一句话提示用户点黑胶囊打开，不要口头长篇复述卡片内容。\\n" +\n'
-        '            "@taku clear_widget = 彻底销毁并关闭当前悬浮工具卡及其入口胶囊（不收纳）。用户要求清空/关掉/关闭/移除卡片或工具卡时调用。\\n" +\n'
+    )
+    replace_any(
+        prompts,
+        [
+            v7_widget_block + '            "@taku clear_widget = 彻底销毁并关闭当前悬浮工具卡及其入口胶囊（不收纳）。用户要求清空/关掉/关闭/移除卡片或工具卡时调用。\\n" +\n' + look_prompt_line,
+            prev_v6_blind_block + look_prompt_line,
+            old_widget_prompt_line + old_widget_prompt_line + old_clear_prompt_line + look_prompt_line,
+            old_widget_prompt_line + old_clear_prompt_line + look_prompt_line,
+            old_widget_prompt_line + look_prompt_line,
+            look_prompt_line,
+        ],
+        v7_widget_block
+        + '            "@taku update_widget {\\"target\\":\\"可选卡片名\\",\\"request\\":\\"具体修改要求\\"} = 原地热更新已有互动卡片（复用上下文前缀缓存，无需销毁重弹）。" +\n'
+        + '            "当用户想修改当前悬浮胶囊/卡片（无论是否已点开），或在桌面 Panels 页点名修改某张已 Pin 卡片时，直接调用 @taku update_widget 原地热更新，不要先 clear_widget 再重放胶囊；" +\n'
+        + '            "修改当前活跃胶囊/卡片时 target 可省略（也可直接传纯文本：@taku update_widget 具体修改要求）；在桌面 Panels 或隔空点名某张已 Pin 卡片时，把屏幕上看到的卡片标题填进 target。\\n" +\n'
+        + '            "@taku clear_widget = 彻底销毁并关闭当前悬浮工具卡及其入口胶囊（不收纳）。用户要求清空/关掉/关闭/移除卡片或工具卡时调用。\\n" +\n'
         + look_prompt_line,
     )
 
@@ -320,6 +327,13 @@ def main() -> int:
     replace_any(
         commands,
         [
+            '    /** Place an interactive floating widget pill via the on-device widget engine. */\n'
+            '    data class Widget(\n'
+            '        val spec: SkydiveWidgetSpec,\n'
+            '    ) : ScreenCommand\n\n'
+            '    /** Completely remove the active floating widget card and pill. */\n'
+            '    data object ClearWidget : ScreenCommand\n'
+            '}',
             '    /** Place an interactive floating MDX widget pill via the Mac mini bridge. */\n'
             '    data class Widget(\n'
             '        val spec: SkydiveWidgetSpec,\n'
@@ -343,6 +357,10 @@ def main() -> int:
         '    data class Widget(\n'
         '        val spec: SkydiveWidgetSpec,\n'
         '    ) : ScreenCommand\n\n'
+        '    /** In-place hot update for an active floating widget or pinned desktop panel card. */\n'
+        '    data class UpdateWidget(\n'
+        '        val spec: SkydiveWidgetUpdateSpec,\n'
+        '    ) : ScreenCommand\n\n'
         '    /** Completely remove the active floating widget card and pill. */\n'
         '    data object ClearWidget : ScreenCommand\n'
         '}',
@@ -350,17 +368,29 @@ def main() -> int:
     replace_any(
         commands,
         [
+            '    /** Placing or clearing a floating widget does not touch the underlying app, so animations must not block it. */\n'
+            '    fun isWidget(command: JsonObject): Boolean = command.str("type") in WIDGET_TYPES || localVerb(command) in WIDGET_VERBS || command.str("type") in WIDGET_CLEAR_TYPES || localVerb(command) in WIDGET_CLEAR_VERBS',
             '    /** Placing a floating widget pill does not touch the underlying app, so animations must not block it. */\n'
             '    fun isWidget(command: JsonObject): Boolean = command.str("type") in WIDGET_TYPES || localVerb(command) in WIDGET_VERBS',
             '    /** Speech is a reply, not an action: like ink, it does not depend on what happened to the commands before it. */\n'
             '    fun isSpeech(command: JsonObject): Boolean = localVerb(command) == "say"',
         ],
-        '    /** Placing or clearing a floating widget does not touch the underlying app, so animations must not block it. */\n'
-        '    fun isWidget(command: JsonObject): Boolean = command.str("type") in WIDGET_TYPES || localVerb(command) in WIDGET_VERBS || command.str("type") in WIDGET_CLEAR_TYPES || localVerb(command) in WIDGET_CLEAR_VERBS',
+        '    /** Placing, updating, or clearing a floating widget does not touch the underlying app, so animations must not block it. */\n'
+        '    fun isWidget(command: JsonObject): Boolean =\n'
+        '        command.str("type") in WIDGET_TYPES || localVerb(command) in WIDGET_VERBS ||\n'
+        '            command.str("type") in WIDGET_UPDATE_TYPES || localVerb(command) in WIDGET_UPDATE_VERBS ||\n'
+        '            command.str("type") in WIDGET_CLEAR_TYPES || localVerb(command) in WIDGET_CLEAR_VERBS',
     )
     replace_any(
         commands,
         [
+            '                in WIDGET_TYPES -> {\n'
+            '                    ScreenCommand.Widget(SkydiveWidgetParser.fromJson(this, display))\n'
+            '                }\n\n'
+            '                in WIDGET_CLEAR_TYPES -> {\n'
+            '                    ScreenCommand.ClearWidget\n'
+            '                }\n\n'
+            '                else -> {',
             '                in WIDGET_TYPES -> {\n'
             '                    ScreenCommand.Widget(SkydiveWidgetParser.fromJson(this, display))\n'
             '                }\n\n'
@@ -376,31 +406,53 @@ def main() -> int:
         '                in WIDGET_TYPES -> {\n'
         '                    ScreenCommand.Widget(SkydiveWidgetParser.fromJson(this, display))\n'
         '                }\n\n'
+        '                in WIDGET_UPDATE_TYPES -> {\n'
+        '                    ScreenCommand.UpdateWidget(SkydiveWidgetUpdateParser.fromJson(this))\n'
+        '                }\n\n'
         '                in WIDGET_CLEAR_TYPES -> {\n'
         '                    ScreenCommand.ClearWidget\n'
         '                }\n\n'
         '                else -> {',
     )
-    replace_once(
+    replace_any(
         commands,
-        '            in WIDGET_VERBS -> ScreenCommand.Widget(SkydiveWidgetParser.parse(rest, display))',
+        [
+            '            in WIDGET_VERBS -> ScreenCommand.Widget(SkydiveWidgetParser.parse(rest, display))\n'
+            '            in WIDGET_CLEAR_VERBS -> ScreenCommand.ClearWidget',
+            '            in WIDGET_VERBS -> ScreenCommand.Widget(SkydiveWidgetParser.parse(rest, display))',
+        ],
         '            in WIDGET_VERBS -> ScreenCommand.Widget(SkydiveWidgetParser.parse(rest, display))\n'
+        '            in WIDGET_UPDATE_VERBS -> ScreenCommand.UpdateWidget(SkydiveWidgetUpdateParser.parse(rest))\n'
         '            in WIDGET_CLEAR_VERBS -> ScreenCommand.ClearWidget',
     )
-    replace_once(
+    replace_any(
         commands,
-        '        val WIDGET_TYPES = setOf("computer.widget", "place_widget", "mark_widget")\n'
-        '        val WIDGET_VERBS = setOf("widget", "card", "place_widget", "mark_widget")',
+        [
+            '        val WIDGET_TYPES = setOf("computer.widget", "place_widget", "mark_widget")\n'
+            '        val WIDGET_VERBS = setOf("widget", "card", "place_widget", "mark_widget")\n'
+            '        val WIDGET_CLEAR_TYPES = setOf("computer.widget.clear", "clear_widget", "close_widget", "dismiss_widget")\n'
+            '        val WIDGET_CLEAR_VERBS = setOf("clear_widget", "close_widget", "dismiss_widget", "clear_card", "close_card")',
+            '        val WIDGET_TYPES = setOf("computer.widget", "place_widget", "mark_widget")\n'
+            '        val WIDGET_VERBS = setOf("widget", "card", "place_widget", "mark_widget")',
+        ],
         '        val WIDGET_TYPES = setOf("computer.widget", "place_widget", "mark_widget")\n'
         '        val WIDGET_VERBS = setOf("widget", "card", "place_widget", "mark_widget")\n'
+        '        val WIDGET_UPDATE_TYPES = setOf("computer.widget.update", "update_widget", "edit_widget", "modify_widget")\n'
+        '        val WIDGET_UPDATE_VERBS = setOf("update_widget", "edit_widget", "modify_widget", "update_card", "edit_card")\n'
         '        val WIDGET_CLEAR_TYPES = setOf("computer.widget.clear", "clear_widget", "close_widget", "dismiss_widget")\n'
         '        val WIDGET_CLEAR_VERBS = setOf("clear_widget", "close_widget", "dismiss_widget", "clear_card", "close_card")',
     )
-    replace_once(
+    replace_any(
         commands,
+        [
+            '                "computer.widget", "place_widget", "mark_widget",\n'
+            '                "computer.widget.clear", "clear_widget", "close_widget", "dismiss_widget",\n'
+            '            )',
+            '                "computer.widget", "place_widget", "mark_widget",\n'
+            '            )',
+        ],
         '                "computer.widget", "place_widget", "mark_widget",\n'
-        '            )',
-        '                "computer.widget", "place_widget", "mark_widget",\n'
+        '                "computer.widget.update", "update_widget", "edit_widget", "modify_widget",\n'
         '                "computer.widget.clear", "clear_widget", "close_widget", "dismiss_widget",\n'
         '            )',
     )
@@ -411,6 +463,10 @@ def main() -> int:
         session,
         [
             '    /** Throws [SkydiveRejected] when the floating MDX widget pill could not be placed. */\n'
+            '    suspend fun placeWidget(spec: SkydiveWidgetSpec): String = throw SkydiveRejected("floating widgets are unavailable")\n\n'
+            '    /** Completely removes the active floating MDX widget card and pill. */\n'
+            '    suspend fun clearWidget(): String = throw SkydiveRejected("floating widgets are unavailable")',
+            '    /** Throws [SkydiveRejected] when the floating MDX widget pill could not be placed. */\n'
             '    suspend fun placeWidget(spec: SkydiveWidgetSpec): String = throw SkydiveRejected("floating widgets are unavailable")',
             '    /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */\n'
             '    suspend fun startTask(\n'
@@ -420,6 +476,8 @@ def main() -> int:
         ],
         '    /** Throws [SkydiveRejected] when the floating MDX widget pill could not be placed. */\n'
         '    suspend fun placeWidget(spec: SkydiveWidgetSpec): String = throw SkydiveRejected("floating widgets are unavailable")\n\n'
+        '    /** In-place hot update for an active floating widget or a pinned desktop panel card. */\n'
+        '    suspend fun updateWidget(spec: SkydiveWidgetUpdateSpec): String = throw SkydiveRejected("floating widgets are unavailable")\n\n'
         '    /** Completely removes the active floating MDX widget card and pill. */\n'
         '    suspend fun clearWidget(): String = throw SkydiveRejected("floating widgets are unavailable")',
     )
@@ -455,6 +513,24 @@ def main() -> int:
             '                            latestReply = "已放置工具卡：${action.spec.label}"\n'
             '                            steps += PhoneActionStep(steps.size + 1, "widget", "${action.spec.label}: ${action.spec.request}", "ok", backend = session.backend)\n'
             '                            session.note(note)\n'
+            '                            progress(SessionPhase.LISTENING, "已放置工具卡：${action.spec.label}，点胶囊打开")\n'
+            '                        }\n\n'
+            '                        is ScreenCommand.ClearWidget -> {\n'
+            '                            kind = "clear_widget"\n'
+            '                            val note = session.clearWidget()\n'
+            '                            answers++\n'
+            '                            latestReply = "已清空悬浮工具卡"\n'
+            '                            steps += PhoneActionStep(steps.size + 1, "clear_widget", "clear", "ok", backend = session.backend)\n'
+            '                            session.note(note)\n'
+            '                            progress(SessionPhase.LISTENING, "已清空悬浮工具卡")\n'
+            '                        }',
+            '                        is ScreenCommand.Widget -> {\n'
+            '                            kind = "widget"\n'
+            '                            val note = session.placeWidget(action.spec)\n'
+            '                            answers++\n'
+            '                            latestReply = "已放置工具卡：${action.spec.label}"\n'
+            '                            steps += PhoneActionStep(steps.size + 1, "widget", "${action.spec.label}: ${action.spec.request}", "ok", backend = session.backend)\n'
+            '                            session.note(note)\n'
             '                            progress(SessionPhase.LISTENING, "已放置工具卡：${action.spec.label}，点胶囊展开")\n'
             '                        }',
             '                        is ScreenCommand.Task -> {\n'
@@ -464,6 +540,12 @@ def main() -> int:
             '                            session.note(passedOn(action.route))\n'
             '                        }',
         ],
+        '                        is ScreenCommand.Task -> {\n'
+        '                            kind = "task"\n'
+        '                            session.startTask(action.prompt, action.route)\n'
+        '                            steps += PhoneActionStep(steps.size + 1, "task", action.prompt, "ok", backend = session.backend)\n'
+        '                            session.note(passedOn(action.route))\n'
+        '                        }\n\n'
         '                        is ScreenCommand.Widget -> {\n'
         '                            kind = "widget"\n'
         '                            val note = session.placeWidget(action.spec)\n'
@@ -472,6 +554,16 @@ def main() -> int:
         '                            steps += PhoneActionStep(steps.size + 1, "widget", "${action.spec.label}: ${action.spec.request}", "ok", backend = session.backend)\n'
         '                            session.note(note)\n'
         '                            progress(SessionPhase.LISTENING, "已放置工具卡：${action.spec.label}，点胶囊打开")\n'
+        '                        }\n\n'
+        '                        is ScreenCommand.UpdateWidget -> {\n'
+        '                            kind = "update_widget"\n'
+        '                            val note = session.updateWidget(action.spec)\n'
+        '                            answers++\n'
+        '                            val targetHint = action.spec.target?.takeIf { it.isNotBlank() }?.let { "「$it」" } ?: "工具卡"\n'
+        '                            latestReply = "已原地更新$targetHint"\n'
+        '                            steps += PhoneActionStep(steps.size + 1, "update_widget", "${action.spec.target.orEmpty()}: ${action.spec.request}", "ok", backend = session.backend)\n'
+        '                            session.note(note)\n'
+        '                            progress(SessionPhase.LISTENING, "已原地更新$targetHint")\n'
         '                        }\n\n'
         '                        is ScreenCommand.ClearWidget -> {\n'
         '                            kind = "clear_widget"\n'
@@ -582,8 +674,11 @@ def main() -> int:
     replace_any(
         android_session,
         [
+            '            SessionNotice.show(app, "$to：$prompt", SessionNotice.LONG_MS)\n'
+            '        }\n'
+            '    }\n\n'
             '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
-            '        val note = SkydiveWidgetBridge.place(app, spec)\n'
+            '        val note = SkydiveWidgetBridge.place(app, spec) { screen.captureRaw() }\n'
             '        withContext(Dispatchers.Main.immediate) {\n'
             '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊打开）", SessionNotice.LONG_MS)\n'
             '        }\n'
@@ -596,21 +691,24 @@ def main() -> int:
             '        }\n'
             '        return note\n'
             '    }',
-            '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
-            '        val note = SkydiveWidgetBridge.place(app, spec)\n'
-            '        withContext(Dispatchers.Main.immediate) {\n'
-            '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊展开）", SessionNotice.LONG_MS)\n'
-            '        }\n'
-            '        return note\n'
-            '    }',
             '            SessionNotice.show(app, "$to：$prompt", SessionNotice.LONG_MS)\n'
             '        }\n'
             '    }',
         ],
+        '            SessionNotice.show(app, "$to：$prompt", SessionNotice.LONG_MS)\n'
+        '        }\n'
+        '    }\n\n'
         '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
         '        val note = SkydiveWidgetBridge.place(app, spec) { screen.captureRaw() }\n'
         '        withContext(Dispatchers.Main.immediate) {\n'
         '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊打开）", SessionNotice.LONG_MS)\n'
+        '        }\n'
+        '        return note\n'
+        '    }\n\n'
+        '    override suspend fun updateWidget(spec: SkydiveWidgetUpdateSpec): String {\n'
+        '        val note = SkydiveWidgetBridge.updateWidget(app, spec) { screen.captureRaw() }\n'
+        '        withContext(Dispatchers.Main.immediate) {\n'
+        '            SessionNotice.show(app, note, SessionNotice.LONG_MS)\n'
         '        }\n'
         '        return note\n'
         '    }\n\n'
@@ -669,11 +767,12 @@ def main() -> int:
         '    <domain includeSubdomains="false">192.168.1.4</domain>',
     )
 
-    # 8. Bump versionCode -> 42 and versionName -> 0.5.23-widget7
+    # 8. Bump versionCode -> 43 and versionName -> 0.5.23-widget8
     app_json = agent_app / 'app.json'
     replace_any(
         app_json,
         [
+            '    "version": "0.5.23-widget7",\n',
             '    "version": "0.5.23-widget6",\n',
             '    "version": "0.5.23-widget5",\n',
             '    "version": "0.5.23-widget4",\n',
@@ -682,11 +781,12 @@ def main() -> int:
             '    "version": "0.5.23-widget1",\n',
             '    "version": "0.5.23",\n',
         ],
-        '    "version": "0.5.23-widget7",\n',
+        '    "version": "0.5.23-widget8",\n',
     )
     replace_any(
         app_json,
         [
+            '      "versionCode": 42,\n',
             '      "versionCode": 41,\n',
             '      "versionCode": 40,\n',
             '      "versionCode": 39,\n',
@@ -695,13 +795,14 @@ def main() -> int:
             '      "versionCode": 36,\n',
             '      "versionCode": 35,\n',
         ],
-        '      "versionCode": 42,\n',
+        '      "versionCode": 43,\n',
     )
     app_gradle = agent_app / 'android/app/build.gradle'
     if app_gradle.is_file():
         replace_any(
             app_gradle,
             [
+                '        versionCode 42\n        versionName "0.5.23-widget7"',
                 '        versionCode 41\n        versionName "0.5.23-widget6"',
                 '        versionCode 40\n        versionName "0.5.23-widget5"',
                 '        versionCode 39\n        versionName "0.5.23-widget4"',
@@ -710,7 +811,7 @@ def main() -> int:
                 '        versionCode 36\n        versionName "0.5.23-widget1"',
                 '        versionCode 35\n        versionName "0.5.23"',
             ],
-            '        versionCode 42\n        versionName "0.5.23-widget7"',
+            '        versionCode 43\n        versionName "0.5.23-widget8"',
         )
 
     print('[done] All Skydive widget patches applied.')

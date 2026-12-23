@@ -154,6 +154,17 @@ internal object SkydiveWidgetBridge {
         }
     }
 
+    suspend fun updateWidget(
+        context: Context,
+        spec: SkydiveWidgetUpdateSpec,
+        screenCapture: (suspend () -> Bitmap?)? = null,
+    ): String {
+        if (OnDeviceWidgetConfig.isOnDeviceEnabled(context)) {
+            return OnDeviceWidgetEngine.update(context, spec.target, spec.request, screenCapture)
+        }
+        throw SkydiveRejected("原地热更新仅支持端侧引擎")
+    }
+
     suspend fun clear(context: Context): String {
         if (OnDeviceWidgetConfig.isOnDeviceEnabled(context)) {
             return OnDeviceWidgetEngine.clear(context)

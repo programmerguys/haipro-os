@@ -90,6 +90,13 @@ data class DecodedFastFrame(
     val payloadBytes: ByteArray,
 )
 
+/** Lightweight descriptor for matching desktop pinned widget cards without Android deps. */
+data class PinnedMatchCandidate(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+)
+
 /** Complete offline asset persisted when a user pins an HTML5 widget card on-device. */
 data class PinnedWidgetAsset(
     val id: String,
@@ -649,6 +656,106 @@ object OnDeviceWidgetProtocol {
                 ),
             )
         return JSONObject().put("role", "user").put("content", content)
+    }
+
+    /**
+     * Checks whether an `update_widget` [target] matches the currently active floating session.
+     * Blank/null target always matches the active session; otherwise checks exact `cardId`,
+     * case-insensitive exact `label`, or case-insensitive substring match inside `label`.
+     */
+    fun matchesActiveWidget(
+        target: String?,
+        cardId: String,
+        label: String,
+    ): Boolean {
+        val needle = target?.trim().orEmpty()
+        if (needle.isEmpty()) return true
+        if (cardId == needle) return true
+        if (label.equals(needle, ignoreCase = true)) return true
+        if (label.contains(needle, ignoreCase = true)) return true
+        return false
+    }
+
+    /**
+     * Finds the best matching pinned card index for [target].
+     * Priority: exact `id` -> case-insensitive exact `title` -> case-insensitive `title` contains.
+     * Ties are broken by most recent `updatedAt`.
+     */
+    fun findMatchingPinnedIndex(
+        items: List<PinnedMatchCandidate>,
+        target: String?,
+    ): Int? {
+        val needle = target?.trim().orEmpty()
+        if (needle.isEmpty() || items.isEmpty()) return null
+        val exactId = items.withIndex()
+            .filter { it.value.id == needle }
+            .maxByOrNull { it.value.updatedAt }
+        if (exactId != null) return exactId.index
+        val exactTitle = items.withIndex()
+            .filter { it.value.title.equals(needle, ignoreCase = true) }
+            .maxByOrNull { it.value.updatedAt }
+        if (exactTitle != null) return exactTitle.index
+        val containsTitle = items.withIndex()
+            .filter { it.value.title.contains(needle, ignoreCase = true) }
+            .maxByOrNull { it.value.updatedAt }
+        return containsTitle?.index
+    }
+
+    /**
+     * Splits newly declared HTML slots into reusable cached images and genuinely new slots
+     * that still require Stage 2 vision bbox lookup + cropping.
+     */
+    fun computeIncrementalSlots(
+        newSlots: List<WidgetSlot>,
+        existingImages: Map<String, String>,
+    ): Pair<Map<String, String>, List<WidgetSlot>> {
+        val reusable = LinkedHashMap<String, String>()
+        val toCrop = ArrayList<WidgetSlot>()
+        for (slot in newSlots) {
+            val cached = existingImages[slot.id]
+            if (!cached.isNullOrEmpty() && DATA_IMAGE_URI_RE.matches(cached)) {
+                reusable[slot.id] = cached
+            } else {
+                toCrop.add(slot)
+            }
+        }
+        return reusable to toCrop
+    }
+
+    /**
+     * Builds the prefix-safe message snapshot before appending an in-place update prompt.
+     * Keeps `[system, user(initial+screenshot), ..., assistant(prevHTML)]` untouched for
+     * maximum DeepSeek Prefix Cache reuse, trimming only a dangling cancelled trailing `user`
+     * message when a previous `assistant` response already exists.
+     */
+    fun trimTrailingCancelledUser(messages: List<JSONObject>): Pair<MutableList<JSONObject>, Boolean> {
+        val copy = ArrayList<JSONObject>(messages)
+        while (copy.size >= 3 &&
+            copy.last().optString("role") == "user" &&
+            copy[copy.size - 2].optString("role") == "assistant"
+        ) {
+            copy.removeAt(copy.lastIndex)
+        }
+        val hasPreviousAssistant = copy.any { it.optString("role") == "assistant" }
+        return copy to hasPreviousAssistant
+    }
+
+    fun buildHtmlUpdatePrompt(
+        request: String,
+        label: String,
+        hasPreviousHtml: Boolean = true,
+    ): String {
+        val req = request.trim()
+        if (!hasPreviousHtml) {
+            return "补充修改要求（卡片「$label」）：$req\n" +
+                "请结合上面的原始需求与屏幕截图（如有），直出完整离线紧凑 HTML5：" +
+                "`<!-- icon: 8行8字符/分隔 -->` + 单焦视图/透明无重背景/无代码块/无注释/无CDN/单行CSS/精简ES6/目标1.4-2.2KB/≤750tokens/调window.LiveFloat?.ready。"
+        }
+        return "原地修改指令（卡片「$label」）：$req\n" +
+            "直接基于上一版 HTML 原地修改，保持透明无重背景、一屏紧凑、单焦视图、2行压缩结构与既有风格，只改用户要求的部分。" +
+            "若需更换图标可首行输出新 `<!-- icon: 8行8字符/分隔 -->`；不改图标则省略，宿主自动沿用。" +
+            "直出完整自包含离线 HTML5（无代码块/无注释/无CDN/单行CSS/精简ES6/目标1.4-2.2KB/≤750tokens/调window.LiveFloat?.ready）。" +
+            "既有实物图槽的 `data-slot`/`id` 尽量保留原名以便自动贴回（禁填src）。"
     }
 
     /** Builds the Stage 2 vision bbox lookup prompt (short text-only follow-up when reusing Stage 1 prefix). */

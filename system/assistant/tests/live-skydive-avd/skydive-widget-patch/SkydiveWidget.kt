@@ -25,6 +25,58 @@ data class SkydiveWidgetSpec(
     val screenHeight: Int = 2424,
 )
 
+/** In-place update instruction for an active floating widget or a pinned desktop panel card. */
+data class SkydiveWidgetUpdateSpec(
+    /** Optional cardId or title substring; when null/blank, targets the active floating widget (or falls back to place). */
+    val target: String? = null,
+    val request: String,
+)
+
+internal object SkydiveWidgetUpdateParser {
+    fun parse(rest: String): SkydiveWidgetUpdateSpec {
+        val trimmed = rest.trim()
+        if (trimmed.isEmpty()) throw SkydiveRejected("@taku update_widget needs a modification request")
+        if (trimmed.startsWith("{")) {
+            val obj =
+                runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+                    ?: throw SkydiveRejected("@taku update_widget JSON could not be parsed")
+            return fromJson(obj)
+        }
+        return SkydiveWidgetUpdateSpec(
+            target = null,
+            request = cleanRequest(trimmed),
+        )
+    }
+
+    fun fromJson(obj: JsonObject): SkydiveWidgetUpdateSpec {
+        val targetRaw = firstString(obj, "target", "cardId", "card_id", "id", "label", "title", "name")
+        val target = targetRaw?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        val requestRaw =
+            firstString(obj, "request", "prompt", "instruction", "change", "desc", "description", "text", "goal")
+                ?: throw SkydiveRejected("@taku update_widget needs request")
+        return SkydiveWidgetUpdateSpec(
+            target = target,
+            request = cleanRequest(requestRaw),
+        )
+    }
+
+    private fun cleanRequest(raw: String): String {
+        val text = raw.trim()
+        if (text.isEmpty()) throw SkydiveRejected("@taku update_widget request is empty")
+        if (text.length > 1000) throw SkydiveRejected("@taku update_widget request is too long")
+        return text
+    }
+
+    private fun firstString(
+        obj: JsonObject,
+        vararg keys: String,
+    ): String? =
+        keys.firstNotNullOfOrNull { key ->
+            val prim = obj[key] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+            if (prim.isString) prim.content.trim().takeIf(String::isNotEmpty) else null
+        }
+}
+
 internal object SkydiveWidgetParser {
     private val HEX_COLOR = Regex("^#[0-9a-fA-F]{6}$")
     private val SHORTHAND = Regex("^\\s*\\(?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*[,，\\s]+\\s*([0-9]+(?:\\.[0-9]+)?)\\s*\\)?\\s+([^|｜:：]+?)\\s*[|｜:：]\\s*(.+?)\\s*$")

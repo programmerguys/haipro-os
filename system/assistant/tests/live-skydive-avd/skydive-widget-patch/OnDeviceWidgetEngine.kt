@@ -44,6 +44,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -75,6 +76,7 @@ internal object OnDeviceWidgetEngine {
 
     @Volatile private var active: ActiveSession? = null
     @Volatile private var lastSummary: JSONObject? = null
+    @Volatile private var lastUpdateSummary: JSONObject? = null
     @Volatile private var cachedGuide: String? = null
 
     private val streamHttp by lazy {
@@ -181,11 +183,15 @@ internal object OnDeviceWidgetEngine {
         @Volatile var slotImages: SlotImagesPayload? = null
         @Volatile var slotImagesTurn: Int = 0
         @Volatile var pinnedId: String? = null
+        @Volatile var currentTexts: List<String> = listOf("HTML5 互动工具")
         @Volatile var lastTimings: JSONObject? = null
         @Volatile var lastStage2Timings: JSONObject? = null
         @Volatile var lastError: String? = null
         @Volatile var stopped: Boolean = false
         val startedAtMs: Long = System.currentTimeMillis()
+        val generationSeq = AtomicInteger(0)
+        val turnCounter = AtomicInteger(0)
+        val screenLock = Any()
         val messages: MutableList<JSONObject> = java.util.Collections.synchronizedList(ArrayList())
         val htmlReadyWaiters = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
         val slotImagesWaiters = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
@@ -201,11 +207,22 @@ internal object OnDeviceWidgetEngine {
 
         fun htmlReadyKey(slot: Int, turn: Int, sha: String): String = "$slot:$turn:$sha"
 
+        fun cancelInFlightCalls() {
+            val pendingCalls = ArrayList(activeCalls)
+            activeCalls.clear()
+            pendingCalls.forEach { call -> runCatching { call.cancel() } }
+            val prevJob = job
+            job = null
+            prevJob?.cancel()
+        }
+
         fun recycleScreen() {
-            visionJpegRef.set(null)
-            val bmp = rawScreenRef.getAndSet(null) ?: return
-            if (!bmp.isRecycled) {
-                runCatching { bmp.recycle() }
+            synchronized(screenLock) {
+                visionJpegRef.set(null)
+                val bmp = rawScreenRef.getAndSet(null) ?: return
+                if (!bmp.isRecycled) {
+                    runCatching { bmp.recycle() }
+                }
             }
         }
 
@@ -216,17 +233,15 @@ internal object OnDeviceWidgetEngine {
             if (lastError == null && reason != "EOF" && reason != "STOP" && reason != "REPLACED") {
                 lastError = reason
             }
+            generationSeq.incrementAndGet()
             recycleScreen()
-            val pendingCalls = ArrayList(activeCalls)
-            activeCalls.clear()
-            pendingCalls.forEach { call -> runCatching { call.cancel() } }
+            cancelInFlightCalls()
             htmlReadyWaiters.values.forEach { it.cancel() }
             htmlReadyWaiters.clear()
             slotImagesWaiters.values.forEach { it.cancel() }
             slotImagesWaiters.clear()
             runCatching { lane?.close() }
             lane = null
-            job?.cancel()
             scope.cancel()
             lastSummary = statusObject()
         }
@@ -258,6 +273,7 @@ internal object OnDeviceWidgetEngine {
         return JSONObject()
             .put("activeSession", cur?.statusObject() ?: JSONObject.NULL)
             .put("lastSummary", lastSummary ?: JSONObject.NULL)
+            .put("lastUpdate", lastUpdateSummary ?: JSONObject.NULL)
     }
 
     suspend fun place(
@@ -330,8 +346,10 @@ internal object OnDeviceWidgetEngine {
             }
 
             // Kick off Stage 1 DeepSeek HTML5 eager prefetch WITH the screenshot in parallel with floatqa startup.
+            val stage1Seq = session.generationSeq.incrementAndGet()
+            val stage1Turn = session.turnCounter.incrementAndGet()
             val stage1Deferred = session.scope.async {
-                generateHtmlTurn(session, config, nextTurn = 1, clickedLabel = null)
+                generateHtmlTurn(session, config, nextTurn = stage1Turn, clickedLabel = null, mySeq = stage1Seq)
             }
 
             // 2) Launch floatqa + trigger pill + connect local abstract FastLane socket.
@@ -366,14 +384,15 @@ internal object OnDeviceWidgetEngine {
             session.job = session.scope.launch {
                 try {
                     val stage1 = stage1Deferred.await()
-                    if (session.stopped) return@launch
-                    pushStage1AndDispatchStage2(session, config, stage1, fromPinnedCache = false)
+                    if (session.stopped || session.generationSeq.get() != stage1Seq) return@launch
+                    pushStage1AndDispatchStage2(session, config, stage1, fromPinnedCache = false, mySeq = stage1Seq)
                 } catch (_: CancellationException) {
-                    session.recycleScreen()
+                    // Do not recycle screen on update cancellation; only shutdown() frees it.
                 } catch (e: Exception) {
-                    session.lastError = e.message ?: e.javaClass.simpleName
-                    session.recycleScreen()
-                    Log.w(TAG, "[$sessionId] stage1 failed: ${session.lastError}")
+                    if (session.generationSeq.get() == stage1Seq) {
+                        session.lastError = e.message ?: e.javaClass.simpleName
+                        Log.w(TAG, "[$sessionId] stage1 failed: ${session.lastError}")
+                    }
                 }
             }
             "已在本机直连生成悬浮工具卡「${spec.label}」，请点开胶囊查看。"
@@ -424,6 +443,9 @@ internal object OnDeviceWidgetEngine {
             session.htmlSource = asset.html
             session.slotImages = asset.slotImages
             session.slotImagesTurn = 1
+            session.turnCounter.set(1)
+            session.pinnedId = asset.id
+            session.currentTexts = asset.texts.ifEmpty { listOf("HTML5 互动工具") }
             active = session
 
             val guide = loadHtmlGuide(app)
@@ -479,9 +501,10 @@ internal object OnDeviceWidgetEngine {
                     .put("hasIcon", !icon.isNullOrBlank())
                     .put("slotCount", slots.size),
             )
+            val reopenSeq = session.generationSeq.incrementAndGet()
             session.job = session.scope.launch {
                 try {
-                    pushStage1AndDispatchStage2(session, config, stage1, fromPinnedCache = true)
+                    pushStage1AndDispatchStage2(session, config, stage1, fromPinnedCache = true, mySeq = reopenSeq)
                     Log.i(TAG, "[$sessionId] offline pin reopened id=${asset.id} htmlBytes=$htmlBytes cachedImages=${asset.slotImages?.images?.size ?: 0}")
                 } catch (_: CancellationException) {
                 } catch (e: Exception) {
@@ -491,6 +514,540 @@ internal object OnDeviceWidgetEngine {
             }
             "已离线打开工具卡：${asset.title}"
         }
+    }
+
+    /**
+     * In-place hot update for `@taku update_widget`:
+     * - Scene A: Matches the active floating pill/card (opened or not) -> cancels any in-flight call,
+     *   reuses `session.messages` prefix for DeepSeek Prefix Cache, streams updated HTML/icon, pushes
+     *   `-3`/`-2`/`-4` over the existing `FastLane` without closing/re-popping the window, and syncs
+     *   Pin stores if pinned.
+     * - Scene B: Explicit `target` does not match active session -> looks up `PinnedWidgetsStore`,
+     *   updates HTML/icon silently in the background, writes back to `PinnedWidgetAssetStore` +
+     *   `PinnedWidgetsStore` without popping any overlay window.
+     * - Scene C: No active session and no `target` -> gracefully falls back to `place()`. Unmatched
+     *   `target` returns a clear Chinese message without crashing.
+     */
+    suspend fun update(
+        context: Context,
+        target: String?,
+        request: String,
+        screenCapture: (suspend () -> Bitmap?)? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val cleanTarget = target?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanRequest = request.trim()
+        if (cleanRequest.isEmpty()) {
+            throw SkydiveRejected("修改要求不能为空")
+        }
+
+        // Decide routing atomically under mutex, then release mutex before network streaming.
+        var matchedActive: ActiveSession? = null
+        var activeConfig: DeepSeekWidgetConfig? = null
+        var activeSeq = 0
+        var activeNextTurn = 0
+        var fallbackToPlace = false
+
+        mutex.withLock {
+            val cur = active
+            if (cur != null && !cur.stopped && OnDeviceWidgetProtocol.matchesActiveWidget(cleanTarget, cur.cardId, cur.label)) {
+                val cfg = cur.config ?: OnDeviceWidgetConfig.load(app)
+                    ?: throw SkydiveRejected("手机端 DeepSeek 配置未找到（files/${OnDeviceWidgetConfig.FILE_NAME}）")
+                if (!cfg.enabled) throw SkydiveRejected("手机端 DeepSeek 直连已禁用")
+                activeSeq = cur.generationSeq.incrementAndGet()
+                cur.cancelInFlightCalls()
+                activeNextTurn = maxOf(cur.turn, cur.turnCounter.get()) + 1
+                cur.turnCounter.set(activeNextTurn)
+                cur.state = "updating"
+                matchedActive = cur
+                activeConfig = cfg
+            } else if ((cur == null || cur.stopped) && cleanTarget == null) {
+                fallbackToPlace = true
+            }
+        }
+
+        // Scene A: in-place hot update on active session (opened card or unopened pill).
+        if (matchedActive != null && activeConfig != null) {
+            return@withContext updateActiveSession(app, matchedActive!!, activeConfig!!, activeSeq, activeNextTurn, cleanRequest)
+        }
+
+        // Scene C1: no active session & no target -> fall back to place().
+        if (fallbackToPlace) {
+            val fallbackSpec = SkydiveWidgetSpec(
+                label = cleanRequest.take(6).ifBlank { "工具卡" },
+                x = 0.5,
+                y = 0.22,
+                request = cleanRequest,
+            )
+            val msg = place(app, fallbackSpec, screenCapture)
+            lastUpdateSummary = JSONObject()
+                .put("scene", "fallback_place")
+                .put("label", fallbackSpec.label)
+                .put("windowRecreated", false)
+                .put("updatedAt", System.currentTimeMillis())
+            return@withContext msg
+        }
+
+        // Scene B / C2: lookup pinned card by target.
+        val needle = requireNotNull(cleanTarget)
+        val pinnedList = PinnedWidgetsStore.get(app).widgets.value
+        val candidates = pinnedList.map { PinnedMatchCandidate(id = it.id, title = it.title, updatedAt = it.updatedAt) }
+        val matchIdx = OnDeviceWidgetProtocol.findMatchingPinnedIndex(candidates, needle)
+        if (matchIdx == null) {
+            lastUpdateSummary = JSONObject()
+                .put("scene", "not_found")
+                .put("target", needle)
+                .put("updatedAt", System.currentTimeMillis())
+            return@withContext "未找到名为『$needle』的卡片"
+        }
+        val widget = pinnedList[matchIdx]
+        return@withContext updatePinnedInBackground(app, widget, cleanRequest)
+    }
+
+    private suspend fun updateActiveSession(
+        app: Context,
+        session: ActiveSession,
+        config: DeepSeekWidgetConfig,
+        mySeq: Int,
+        nextTurn: Int,
+        cleanRequest: String,
+    ): String {
+        val t0 = SystemClock.elapsedRealtime()
+        val lane = session.lane ?: throw SkydiveRejected("当前卡片连接已断开，无法原地更新")
+        val wasOpen = session.state == "ready" || session.state == "opening" || session.state == "generating"
+        val prevIcon = session.iconMatrix
+        val prevSlotImages = session.slotImages?.images.orEmpty()
+
+        val rawSnapshot = synchronized(session.messages) { ArrayList(session.messages) }
+        val (prefixMsgs, hasPrevAssistant) = OnDeviceWidgetProtocol.trimTrailingCancelledUser(rawSnapshot)
+        val workingMsgs = ArrayList<JSONObject>(prefixMsgs.size + 2)
+        if (prefixMsgs.isEmpty()) {
+            workingMsgs.add(JSONObject().put("role", "system").put("content", loadHtmlGuide(app)))
+        } else {
+            workingMsgs.addAll(prefixMsgs)
+        }
+        val prevHtml = session.htmlSource
+        val hasPrevHtml = hasPrevAssistant || !prevHtml.isNullOrBlank()
+        if (!hasPrevAssistant && !prevHtml.isNullOrBlank()) {
+            workingMsgs.add(
+                JSONObject().put("role", "user").put(
+                    "content",
+                    OnDeviceWidgetProtocol.buildHtmlTurnPrompt(1, null, session.label, session.request, hasScreenshot = false),
+                ),
+            )
+            workingMsgs.add(JSONObject().put("role", "assistant").put("content", prevHtml))
+        }
+        val updatePrompt = OnDeviceWidgetProtocol.buildHtmlUpdatePrompt(
+            request = cleanRequest,
+            label = session.label,
+            hasPreviousHtml = hasPrevHtml,
+        )
+        workingMsgs.add(JSONObject().put("role", "user").put("content", updatePrompt))
+
+        val result = try {
+            generateHtmlWithRepair(
+                logId = session.id,
+                config = config,
+                activeCalls = session.activeCalls,
+                isCancelled = { session.stopped || session.generationSeq.get() != mySeq },
+                workingMessages = workingMsgs,
+                turn = nextTurn,
+                hasScreenshotInPrefix = session.stage1HasScreenshot,
+                screenCaptureMs = session.screenCaptureMs,
+                visionPrepMs = session.visionPrepMs,
+                startedAtMs = t0,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (session.generationSeq.get() == mySeq) {
+                session.lastError = e.message ?: e.javaClass.simpleName
+                session.state = if (session.htmlSource != null) "ready" else "pill_ready"
+            }
+            throw SkydiveRejected("原地更新失败：${e.message ?: e.javaClass.simpleName}")
+        }
+
+        if (session.stopped || session.generationSeq.get() != mySeq) {
+            throw CancellationException("Active update superseded")
+        }
+
+        // Commit updated message history atomically for future prefix cache reuse.
+        synchronized(session.messages) {
+            session.messages.clear()
+            session.messages.addAll(workingMsgs)
+        }
+
+        val (reusableImages, slotsToCrop) = OnDeviceWidgetProtocol.computeIncrementalSlots(result.slots, prevSlotImages)
+        val effectiveIcon = result.iconMatrix ?: prevIcon
+        val keptOldIcon = result.iconMatrix == null && !prevIcon.isNullOrBlank()
+        val finalResult = result.copy(
+            timings = result.timings
+                .put("scene", "active")
+                .put("windowRecreated", false)
+                .put("keptOldIcon", keptOldIcon)
+                .put("reusedSlotCount", reusableImages.size)
+                .put("pendingCropSlotCount", slotsToCrop.size),
+        )
+
+        // Push icon (-3, only if newly emitted) & new HTML (-2) directly over the live FastLane!
+        session.turn = nextTurn
+        session.htmlSource = finalResult.html
+        if (finalResult.iconMatrix != null) {
+            session.iconMatrix = finalResult.iconMatrix
+            OnDeviceWidgetProtocol.encodeIconFrame(0, finalResult.iconMatrix)?.let { lane.sendRaw(it) }
+        }
+        val (shaHex, htmlFrame) = OnDeviceWidgetProtocol.encodeHtmlFrame(0, nextTurn, finalResult.html)
+        val mountedDeferred = CompletableDeferred<JSONObject>()
+        val waiterKey = session.htmlReadyKey(0, nextTurn, shaHex)
+        session.htmlReadyWaiters[waiterKey] = mountedDeferred
+        if (!lane.sendRaw(htmlFrame)) {
+            session.htmlReadyWaiters.remove(waiterKey)
+            throw SkydiveRejected("推送新版 HTML 帧失败")
+        }
+        session.lastTimings = finalResult.timings
+        session.state = "ready"
+
+        val initialUpdatedSlots = if (reusableImages.isNotEmpty() || slotsToCrop.isNotEmpty()) {
+            SlotImagesPayload(reusableImages, slotsToCrop.map { it.id })
+        } else {
+            null
+        }
+        session.slotImages = initialUpdatedSlots
+        session.slotImagesTurn = nextTurn
+
+        val pinnedId = resolvePinnedId(app, session)
+        if (pinnedId != null) {
+            syncPinnedCard(
+                app = app,
+                id = pinnedId,
+                title = session.label,
+                request = session.request,
+                html = finalResult.html,
+                iconMatrix = effectiveIcon,
+                slotImages = initialUpdatedSlots,
+                texts = session.currentTexts,
+                actionViews = session.actionViews,
+                sessionId = session.id,
+                turn = nextTurn,
+            )
+        }
+
+        val summary = JSONObject()
+            .put("scene", "active")
+            .put("cardId", session.cardId)
+            .put("label", session.label)
+            .put("pinnedId", pinnedId ?: JSONObject.NULL)
+            .put("turn", nextTurn)
+            .put("wasOpen", wasOpen)
+            .put("windowRecreated", false)
+            .put("htmlBytes", finalResult.timings.optInt("bytes"))
+            .put("ttftMs", finalResult.timings.opt("ttftMs"))
+            .put("streamMs", finalResult.timings.optLong("streamMs"))
+            .put("totalMs", finalResult.timings.optLong("totalMs"))
+            .put("cacheHitTokens", finalResult.timings.opt("cacheHitTokens"))
+            .put("cacheMissTokens", finalResult.timings.opt("cacheMissTokens"))
+            .put("completionTokens", finalResult.timings.opt("completionTokens"))
+            .put("hasNewIcon", finalResult.iconMatrix != null)
+            .put("keptOldIcon", keptOldIcon)
+            .put("reusedSlotCount", reusableImages.size)
+            .put("pendingCropSlotCount", slotsToCrop.size)
+            .put("updatedAt", System.currentTimeMillis())
+        lastUpdateSummary = summary
+        Log.i(TAG, "[${session.id}] active update pushed $summary")
+
+        // Background Stage 2 patch: restore existing slot images immediately, then incrementally crop new slots if raw bitmap is still alive.
+        if (finalResult.slots.isNotEmpty()) {
+            session.job = session.scope.launch {
+                try {
+                    val mounted = withTimeoutOrNull(15_000L) { mountedDeferred.await() }
+                    if (session.stopped || session.generationSeq.get() != mySeq || session.turn != nextTurn) return@launch
+
+                    val currentImages = LinkedHashMap<String, String>(reusableImages)
+                    if (currentImages.isNotEmpty()) {
+                        val restorePayload = OnDeviceWidgetProtocol.sanitizeSlotImagesPayload(
+                            SlotImagesPayload(currentImages, slotsToCrop.map { it.id }).toJson(),
+                        )
+                        if (restorePayload != null) {
+                            OnDeviceWidgetProtocol.encodeSlotImagesFrame(0, nextTurn, restorePayload)?.let { encoded ->
+                                lane.sendRaw(encoded.second)
+                            }
+                        }
+                    }
+
+                    var croppedCount = 0
+                    val missingFinal = LinkedHashSet<String>()
+                    if (slotsToCrop.isNotEmpty()) {
+                        val rawBitmap = synchronized(session.screenLock) {
+                            session.rawScreenRef.get()?.takeIf { !it.isRecycled }
+                        }
+                        if (rawBitmap != null && !rawBitmap.isRecycled) {
+                            val reusePrefix = session.stage1HasScreenshot && session.messages.isNotEmpty()
+                            val vis = if (reusePrefix) {
+                                val snap = synchronized(session.messages) { ArrayList(session.messages) }
+                                callDeepSeekVisionBoxes(
+                                    session = session,
+                                    config = config,
+                                    visionJpeg = null,
+                                    slots = slotsToCrop,
+                                    sessionMessages = snap,
+                                )
+                            } else {
+                                val jpeg = session.visionJpegRef.get()
+                                    ?: synchronized(session.screenLock) {
+                                        if (!rawBitmap.isRecycled) runCatching { OnDeviceBitmapProcessor.prepareVisionJpeg(rawBitmap).jpegBytes }.getOrNull() else null
+                                    }
+                                if (jpeg != null) {
+                                    callDeepSeekVisionBoxes(
+                                        session = session,
+                                        config = config,
+                                        visionJpeg = jpeg,
+                                        slots = slotsToCrop,
+                                        sessionMessages = null,
+                                    )
+                                } else {
+                                    null
+                                }
+                            }
+                            if (vis != null && !session.stopped && session.generationSeq.get() == mySeq) {
+                                missingFinal.addAll(vis.missing)
+                                if (vis.found.isNotEmpty()) {
+                                    val cropped = synchronized(session.screenLock) {
+                                        if (!rawBitmap.isRecycled) OnDeviceBitmapProcessor.cropSlots(rawBitmap, vis.found) else null
+                                    }
+                                    if (cropped != null) {
+                                        currentImages.putAll(cropped.images)
+                                        croppedCount = cropped.images.size
+                                        missingFinal.addAll(cropped.missing)
+                                    }
+                                }
+                            } else {
+                                missingFinal.addAll(slotsToCrop.map { it.id })
+                            }
+                        } else {
+                            missingFinal.addAll(slotsToCrop.map { it.id })
+                        }
+                    }
+
+                    if (session.stopped || session.generationSeq.get() != mySeq || session.turn != nextTurn) return@launch
+                    val finalMissing = finalResult.slots.map { it.id }.filter { missingFinal.contains(it) || !currentImages.containsKey(it) }
+                    val finalPayload = OnDeviceWidgetProtocol.sanitizeSlotImagesPayload(
+                        SlotImagesPayload(currentImages, finalMissing).toJson(),
+                    )
+                    if (finalPayload != null && (croppedCount > 0 || (currentImages.isEmpty() && finalMissing.isNotEmpty()))) {
+                        OnDeviceWidgetProtocol.encodeSlotImagesFrame(0, nextTurn, finalPayload)?.let { encoded ->
+                            lane.sendRaw(encoded.second)
+                        }
+                    }
+                    session.slotImages = finalPayload
+                    session.slotImagesTurn = nextTurn
+                    if (pinnedId != null) {
+                        syncPinnedCard(
+                            app = app,
+                            id = pinnedId,
+                            title = session.label,
+                            request = session.request,
+                            html = finalResult.html,
+                            iconMatrix = session.iconMatrix,
+                            slotImages = finalPayload,
+                            texts = session.currentTexts,
+                            actionViews = session.actionViews,
+                            sessionId = session.id,
+                            turn = nextTurn,
+                        )
+                    }
+                    val s2 = JSONObject()
+                        .put("turn", nextTurn)
+                        .put("source", "in-place-update")
+                        .put("reusedCount", reusableImages.size)
+                        .put("croppedCount", croppedCount)
+                        .put("missingIds", JSONArray(finalMissing))
+                        .put("htmlReadyY", mounted?.optInt("bodyY", 0) ?: 0)
+                    session.lastStage2Timings = s2
+                    Log.i(TAG, "[${session.id}] active update stage2 $s2")
+                } catch (_: CancellationException) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "[${session.id}] active update stage2 warn: ${e.message}")
+                }
+            }
+        }
+
+        val hitHint = finalResult.timings.opt("cacheHitTokens")
+        return "已原地更新卡片「${session.label}」（${finalResult.timings.optLong("totalMs")}ms，缓存命中=$hitHint）。"
+    }
+
+    private suspend fun updatePinnedInBackground(
+        app: Context,
+        widget: PinnedWidget,
+        cleanRequest: String,
+    ): String {
+        val config = OnDeviceWidgetConfig.load(app)
+            ?: throw SkydiveRejected("手机端 DeepSeek 配置未找到（files/${OnDeviceWidgetConfig.FILE_NAME}）")
+        if (!config.enabled) throw SkydiveRejected("手机端 DeepSeek 直连已禁用")
+
+        val t0 = SystemClock.elapsedRealtime()
+        val asset = PinnedWidgetAssetStore.get(app).load(widget.id)
+        val guide = loadHtmlGuide(app)
+        val label = (asset?.title ?: widget.title).take(10).ifBlank { "工具卡" }
+        val baseRequest = asset?.request?.ifBlank { widget.request } ?: widget.request
+        val oldIcon = OnDeviceWidgetProtocol.normalizeIconMatrix(asset?.iconMatrix)
+            ?: OnDeviceWidgetProtocol.normalizeIconMatrix(widget.iconMatrix)
+        val nextTurn = maxOf(widget.turn, asset?.turn ?: 1) + 1
+
+        val workingMsgs = ArrayList<JSONObject>()
+        workingMsgs.add(JSONObject().put("role", "system").put("content", guide))
+        if (asset != null && asset.html.isNotBlank()) {
+            workingMsgs.add(
+                JSONObject().put("role", "user").put(
+                    "content",
+                    OnDeviceWidgetProtocol.buildHtmlTurnPrompt(1, null, label, baseRequest, hasScreenshot = false),
+                ),
+            )
+            workingMsgs.add(JSONObject().put("role", "assistant").put("content", asset.html))
+            workingMsgs.add(
+                JSONObject().put("role", "user").put(
+                    "content",
+                    OnDeviceWidgetProtocol.buildHtmlUpdatePrompt(cleanRequest, label, hasPreviousHtml = true),
+                ),
+            )
+        } else {
+            val summaryText = widget.texts.joinToString("；").take(240)
+            val fallbackReq = buildString {
+                if (baseRequest.isNotBlank()) append(baseRequest).append("\n")
+                if (summaryText.isNotBlank()) append("原卡片信息：").append(summaryText).append("\n")
+                append("修改要求：").append(cleanRequest)
+            }
+            workingMsgs.add(
+                JSONObject().put("role", "user").put(
+                    "content",
+                    OnDeviceWidgetProtocol.buildHtmlTurnPrompt(1, null, label, fallbackReq, hasScreenshot = false),
+                ),
+            )
+        }
+
+        val bgCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+        val result = try {
+            generateHtmlWithRepair(
+                logId = "pin:${widget.id}",
+                config = config,
+                activeCalls = bgCalls,
+                isCancelled = { false },
+                workingMessages = workingMsgs,
+                turn = nextTurn,
+                hasScreenshotInPrefix = false,
+                screenCaptureMs = null,
+                visionPrepMs = null,
+                startedAtMs = t0,
+            )
+        } catch (e: Exception) {
+            throw SkydiveRejected("后台更新卡片「${widget.title}」失败：${e.message ?: e.javaClass.simpleName}")
+        }
+
+        val effectiveIcon = result.iconMatrix ?: oldIcon
+        val keptOldIcon = result.iconMatrix == null && !oldIcon.isNullOrBlank()
+        val preservedSlots = asset?.slotImages
+        val texts = asset?.texts?.takeIf { it.isNotEmpty() } ?: widget.texts.ifEmpty { listOf("HTML5 互动工具") }
+        val sessionId = asset?.sessionId?.ifBlank { widget.sessionId } ?: widget.sessionId
+
+        syncPinnedCard(
+            app = app,
+            id = widget.id,
+            title = widget.title,
+            request = baseRequest,
+            html = result.html,
+            iconMatrix = effectiveIcon,
+            slotImages = preservedSlots,
+            texts = texts,
+            actionViews = asset?.actionViews ?: widget.actionViews,
+            sessionId = sessionId,
+            turn = nextTurn,
+        )
+
+        val summary = JSONObject()
+            .put("scene", "pinned")
+            .put("cardId", widget.id)
+            .put("title", widget.title)
+            .put("turn", nextTurn)
+            .put("hadExistingAsset", asset != null && asset.html.isNotBlank())
+            .put("windowRecreated", false)
+            .put("popupShown", false)
+            .put("htmlBytes", result.timings.optInt("bytes"))
+            .put("ttftMs", result.timings.opt("ttftMs"))
+            .put("streamMs", result.timings.optLong("streamMs"))
+            .put("totalMs", result.timings.optLong("totalMs"))
+            .put("cacheHitTokens", result.timings.opt("cacheHitTokens"))
+            .put("cacheMissTokens", result.timings.opt("cacheMissTokens"))
+            .put("completionTokens", result.timings.opt("completionTokens"))
+            .put("hasNewIcon", result.iconMatrix != null)
+            .put("keptOldIcon", keptOldIcon)
+            .put("preservedSlotCount", preservedSlots?.images?.size ?: 0)
+            .put("updatedAt", System.currentTimeMillis())
+        lastUpdateSummary = summary
+        Log.i(TAG, "[pin:${widget.id}] background pinned update saved $summary")
+        return "已在后台原地更新卡片「${widget.title}」，点开即可查看新版。"
+    }
+
+    private fun resolvePinnedId(app: Context, session: ActiveSession): String? {
+        session.pinnedId?.let { return it }
+        if (session.initialPinned) {
+            session.pinnedId = session.cardId
+            return session.cardId
+        }
+        val hit = PinnedWidgetsStore.get(app).widgets.value.firstOrNull { it.id == session.cardId }
+        if (hit != null) {
+            session.pinnedId = hit.id
+            return hit.id
+        }
+        return null
+    }
+
+    private fun syncPinnedCard(
+        app: Context,
+        id: String,
+        title: String,
+        request: String,
+        html: String,
+        iconMatrix: String?,
+        slotImages: SlotImagesPayload?,
+        texts: List<String>,
+        actionViews: Boolean,
+        sessionId: String,
+        turn: Int,
+    ) {
+        val now = System.currentTimeMillis()
+        val normalizedIcon = OnDeviceWidgetProtocol.normalizeIconMatrix(iconMatrix)
+        val savedAsset = PinnedWidgetAssetStore.get(app).save(
+            PinnedWidgetAsset(
+                id = id,
+                title = title,
+                request = request,
+                engine = "html",
+                html = html,
+                iconMatrix = normalizedIcon,
+                slotImages = slotImages,
+                texts = texts,
+                actionViews = actionViews,
+                sessionId = sessionId,
+                turn = turn.coerceAtLeast(1),
+                updatedAt = now,
+            ),
+        )
+        val meta = JSONObject()
+            .put("id", id)
+            .put("title", title.take(40))
+            .put("request", request.take(2000))
+            .put("sessionId", sessionId.take(64))
+            .put("engine", "html")
+            .put("actionViews", actionViews)
+            .put("turn", turn.coerceAtLeast(1))
+            .put("texts", JSONArray(texts))
+            .put("updatedAt", now)
+        if (normalizedIcon != null) meta.put("iconMatrix", normalizedIcon)
+        PinnedWidgetsStore.get(app).upsert(meta)
+        Log.i(
+            TAG,
+            "[pin:$id] synced assetSaved=$savedAsset htmlBytes=${html.toByteArray(StandardCharsets.UTF_8).size} " +
+                "turn=$turn slots=${slotImages?.images?.size ?: 0}",
+        )
     }
 
     suspend fun clear(context: Context): String = withContext(Dispatchers.IO) {
@@ -661,6 +1218,7 @@ internal object OnDeviceWidgetEngine {
         }.orEmpty().ifEmpty { listOf("HTML5 互动工具") }
         val html = session.htmlSource
         session.pinnedId = id
+        session.currentTexts = texts
         if (!html.isNullOrBlank()) {
             val savedAsset = PinnedWidgetAssetStore.get(session.appContext).save(
                 PinnedWidgetAsset(
@@ -707,17 +1265,22 @@ internal object OnDeviceWidgetEngine {
     private suspend fun handleNextTurn(session: ActiveSession, clickedLabel: String) {
         val config = session.config ?: return
         if (session.stopped || !config.enabled) return
-        val nextTurn = session.turn + 1
+        val mySeq = session.generationSeq.incrementAndGet()
+        session.cancelInFlightCalls()
+        val nextTurn = maxOf(session.turn, session.turnCounter.get()) + 1
+        session.turnCounter.set(nextTurn)
         try {
             session.state = "generating"
             Log.i(TAG, "[${session.id}] html_next turn=$nextTurn label=$clickedLabel")
-            val result = generateHtmlTurn(session, config, nextTurn, clickedLabel)
-            if (session.stopped) return
-            pushStage1AndDispatchStage2(session, config, result, fromPinnedCache = false)
+            val result = generateHtmlTurn(session, config, nextTurn, clickedLabel, mySeq = mySeq)
+            if (session.stopped || session.generationSeq.get() != mySeq) return
+            pushStage1AndDispatchStage2(session, config, result, fromPinnedCache = false, mySeq = mySeq)
         } catch (_: CancellationException) {
         } catch (e: Exception) {
-            session.lastError = e.message ?: e.javaClass.simpleName
-            Log.w(TAG, "[${session.id}] html_next failed: ${session.lastError}")
+            if (session.generationSeq.get() == mySeq) {
+                session.lastError = e.message ?: e.javaClass.simpleName
+                Log.w(TAG, "[${session.id}] html_next failed: ${session.lastError}")
+            }
         }
     }
 
@@ -734,7 +1297,9 @@ internal object OnDeviceWidgetEngine {
         config: DeepSeekWidgetConfig?,
         stage1: Stage1Result,
         fromPinnedCache: Boolean,
+        mySeq: Int = session.generationSeq.get(),
     ) {
+        if (session.stopped || session.generationSeq.get() != mySeq) return
         val lane = session.lane ?: return
         session.turn = stage1.turn
         session.htmlSource = stage1.html
@@ -757,8 +1322,7 @@ internal object OnDeviceWidgetEngine {
         Log.i(TAG, "[${session.id}] stage1 pushed turn=${stage1.turn} slots=${stage1.slots.size} timings=${stage1.timings}")
 
         if (stage1.slots.isEmpty()) {
-            // Free the raw screenshot promptly if this widget doesn't need cutout images.
-            session.recycleScreen()
+            // Keep raw screenshot alive until session.shutdown() so in-place update_widget can crop new slots later.
             return
         }
 
@@ -794,15 +1358,15 @@ internal object OnDeviceWidgetEngine {
 
         // Live Stage 2: DeepSeek Vision bbox lookup (reusing Stage 1's prefix cache when available)
         // + Android native Bitmap cropping from the full-res screenshot.
-        val rawBitmap = session.rawScreenRef.getAndSet(null)
-        val cachedJpeg = session.visionJpegRef.getAndSet(null)
+        // Keep rawScreenRef/visionJpegRef alive until session.shutdown() so in-place updates can crop new slots.
+        val rawBitmap = synchronized(session.screenLock) { session.rawScreenRef.get()?.takeIf { !it.isRecycled } }
+        val cachedJpeg = session.visionJpegRef.get()
         val reusePrefix = session.stage1HasScreenshot && session.messages.isNotEmpty()
         if (config == null || rawBitmap == null || rawBitmap.isRecycled) {
-            session.recycleScreen()
             val fallbackMissing = SlotImagesPayload(emptyMap(), stage1.slots.map { it.id })
             val encoded = OnDeviceWidgetProtocol.encodeSlotImagesFrame(0, stage1.turn, fallbackMissing) ?: return
             withTimeoutOrNull(15_000L) { mountedDeferred.await() }
-            if (!session.stopped && session.turn == stage1.turn) {
+            if (!session.stopped && session.generationSeq.get() == mySeq && session.turn == stage1.turn) {
                 lane.sendRaw(encoded.second)
             }
             return
@@ -847,25 +1411,30 @@ internal object OnDeviceWidgetEngine {
             val missingSet = LinkedHashSet<String>(vis.missing)
             var foundImages: Map<String, String> = emptyMap()
             if (vis.found.isNotEmpty()) {
-                val cropped = OnDeviceBitmapProcessor.cropSlots(rawBitmap, vis.found)
-                cropMs = cropped.cropMs
-                foundImages = cropped.images
-                imageSizes = cropped.sizes
-                missingSet.addAll(cropped.missing)
+                val cropped = synchronized(session.screenLock) {
+                    if (!rawBitmap.isRecycled) OnDeviceBitmapProcessor.cropSlots(rawBitmap, vis.found) else null
+                }
+                if (cropped != null) {
+                    cropMs = cropped.cropMs
+                    foundImages = cropped.images
+                    imageSizes = cropped.sizes
+                    missingSet.addAll(cropped.missing)
+                } else {
+                    missingSet.addAll(vis.found.map { it.first })
+                }
             }
             val missingFinal = allIds.filter { missingSet.contains(it) || !foundImages.containsKey(it) }
             SlotImagesPayload(foundImages, missingFinal)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             stage2Error = e.message ?: e.javaClass.simpleName
             Log.w(TAG, "[${session.id}] stage2 warn: $stage2Error")
             SlotImagesPayload(emptyMap(), allIds)
-        } finally {
-            // Release full-res screenshot memory immediately once vision + cropping finish!
-            if (!rawBitmap.isRecycled) runCatching { rawBitmap.recycle() }
         }
 
         val mounted = withTimeoutOrNull(15_000L) { mountedDeferred.await() }
-        if (session.stopped || session.turn != stage1.turn) return
+        if (session.stopped || session.generationSeq.get() != mySeq || session.turn != stage1.turn) return
         val stage1MountedAt = SystemClock.elapsedRealtime()
 
         val sanitized = OnDeviceWidgetProtocol.sanitizeSlotImagesPayload(payload.toJson())
@@ -936,6 +1505,7 @@ internal object OnDeviceWidgetEngine {
         config: DeepSeekWidgetConfig,
         nextTurn: Int,
         clickedLabel: String?,
+        mySeq: Int = session.generationSeq.get(),
     ): Stage1Result {
         val t0 = SystemClock.elapsedRealtime()
         val stage1Jpeg = if (nextTurn == 1) session.visionJpegRef.get() else null
@@ -949,27 +1519,74 @@ internal object OnDeviceWidgetEngine {
             request = session.request,
             hasScreenshot = hasScreenshot,
         )
-        session.messages.add(OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(prompt, imageBase64))
+        val workingMessages = synchronized(session.messages) { ArrayList(session.messages) }
+        workingMessages.add(OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(prompt, imageBase64))
+        // For turn 1, persist user message immediately so an interrupted turn still keeps the screenshot prefix if needed.
+        if (nextTurn == 1) {
+            synchronized(session.messages) {
+                session.messages.add(workingMessages.last())
+            }
+        }
+        val result = generateHtmlWithRepair(
+            logId = session.id,
+            config = config,
+            activeCalls = session.activeCalls,
+            isCancelled = { session.stopped || session.generationSeq.get() != mySeq },
+            workingMessages = workingMessages,
+            turn = nextTurn,
+            hasScreenshotInPrefix = hasScreenshot,
+            screenCaptureMs = session.screenCaptureMs,
+            visionPrepMs = session.visionPrepMs,
+            startedAtMs = t0,
+        )
+        if (session.stopped || session.generationSeq.get() != mySeq) {
+            throw CancellationException("Session turn superseded")
+        }
+        synchronized(session.messages) {
+            session.messages.clear()
+            session.messages.addAll(workingMessages)
+        }
+        return result
+    }
 
+    private fun generateHtmlWithRepair(
+        logId: String,
+        config: DeepSeekWidgetConfig,
+        activeCalls: MutableSet<Call>,
+        isCancelled: () -> Boolean,
+        workingMessages: MutableList<JSONObject>,
+        turn: Int,
+        hasScreenshotInPrefix: Boolean,
+        screenCaptureMs: Long?,
+        visionPrepMs: Long?,
+        startedAtMs: Long,
+    ): Stage1Result {
         var lastErr: Exception? = null
         for (attempt in 0 until 3) {
-            if (session.stopped) throw CancellationException("Session stopped")
-            val gen = streamDeepSeekChat(session, config, session.messages, maxTokens = OnDeviceWidgetProtocol.DEFAULT_MAX_TOKENS)
-            if (session.stopped || gen.cancelled) throw CancellationException("Session stopped")
+            if (isCancelled()) throw CancellationException("Cancelled")
+            val gen = streamDeepSeekChatCore(
+                logId = logId,
+                config = config,
+                activeCalls = activeCalls,
+                isCancelled = isCancelled,
+                messages = workingMessages,
+                maxTokens = OnDeviceWidgetProtocol.DEFAULT_MAX_TOKENS,
+            )
+            if (isCancelled() || gen.cancelled) throw CancellationException("Cancelled")
             try {
                 val (iconMatrix, strippedHtml) = OnDeviceWidgetProtocol.extractAndStripHtmlIcon(gen.text)
                 val html = OnDeviceWidgetProtocol.extractAndValidateHtml(strippedHtml)
                 val slots = OnDeviceWidgetProtocol.extractHtmlSlots(html)
-                session.messages.add(JSONObject().put("role", "assistant").put("content", html))
+                workingMessages.add(JSONObject().put("role", "assistant").put("content", html))
                 val timings = JSONObject()
-                    .put("turn", nextTurn)
+                    .put("turn", turn)
                     .put("engine", "html")
-                    .put("hasScreenshot", hasScreenshot)
-                    .put("screenCaptureMs", session.screenCaptureMs ?: JSONObject.NULL)
-                    .put("visionPrepMs", session.visionPrepMs ?: JSONObject.NULL)
+                    .put("hasScreenshot", hasScreenshotInPrefix)
+                    .put("screenCaptureMs", screenCaptureMs ?: JSONObject.NULL)
+                    .put("visionPrepMs", visionPrepMs ?: JSONObject.NULL)
                     .put("ttftMs", gen.ttftMs ?: JSONObject.NULL)
                     .put("streamMs", gen.streamMs)
-                    .put("totalMs", SystemClock.elapsedRealtime() - t0)
+                    .put("totalMs", SystemClock.elapsedRealtime() - startedAtMs)
                     .put("bytes", html.toByteArray(StandardCharsets.UTF_8).size)
                     .put("model", gen.reportedModel ?: config.model)
                     .put("attempt", attempt + 1)
@@ -983,7 +1600,7 @@ internal object OnDeviceWidgetEngine {
                     .put("finishReason", gen.finishReason ?: JSONObject.NULL)
                     .put("totalTokens", gen.totalTokens ?: JSONObject.NULL)
                 return Stage1Result(
-                    turn = nextTurn,
+                    turn = turn,
                     html = html,
                     iconMatrix = iconMatrix,
                     slots = slots,
@@ -993,12 +1610,12 @@ internal object OnDeviceWidgetEngine {
                 throw e
             } catch (e: Exception) {
                 lastErr = e
-                Log.w(TAG, "[${session.id}] html repair attempt=${attempt + 1} err=${e.message}")
-                if (attempt == 2 || session.stopped) break
-                session.messages.add(
+                Log.w(TAG, "[$logId] html repair attempt=${attempt + 1} err=${e.message}")
+                if (attempt == 2 || isCancelled()) break
+                workingMessages.add(
                     JSONObject().put("role", "assistant").put("content", OnDeviceWidgetProtocol.stripFences(gen.text).take(12_000)),
                 )
-                session.messages.add(
+                workingMessages.add(
                     JSONObject().put("role", "user").put(
                         "content",
                         "HTML 预检未通过：${e.message}。请重新输出完整单文件 HTML5（无外部 CDN、无 markdown 代码块）。",
@@ -1024,13 +1641,15 @@ internal object OnDeviceWidgetEngine {
         val cancelled: Boolean = false,
     )
 
-    private fun streamDeepSeekChat(
-        session: ActiveSession,
+    private fun streamDeepSeekChatCore(
+        logId: String,
         config: DeepSeekWidgetConfig,
+        activeCalls: MutableSet<Call>,
+        isCancelled: () -> Boolean,
         messages: List<JSONObject>,
         maxTokens: Int,
     ): StreamGenResult {
-        if (session.stopped) throw CancellationException("Session stopped before stream start")
+        if (isCancelled()) throw CancellationException("Cancelled before stream start")
         val t0 = SystemClock.elapsedRealtime()
         var ttftMs: Long? = null
         var reportedModel: String? = null
@@ -1066,11 +1685,11 @@ internal object OnDeviceWidgetEngine {
 
         val full = StringBuilder(4096)
         val call = streamHttp.newCall(req)
-        session.activeCalls.add(call)
+        activeCalls.add(call)
         try {
-            if (session.stopped) {
+            if (isCancelled()) {
                 call.cancel()
-                throw CancellationException("Session stopped")
+                throw CancellationException("Cancelled")
             }
             call.execute().use { res ->
                 if (!res.isSuccessful) {
@@ -1080,7 +1699,7 @@ internal object OnDeviceWidgetEngine {
                 val body = res.body ?: throw IOException("Empty DeepSeek response body")
                 BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { br ->
                     while (true) {
-                        if (session.stopped || call.isCanceled()) {
+                        if (isCancelled() || call.isCanceled()) {
                             cancelled = true
                             break
                         }
@@ -1117,18 +1736,18 @@ internal object OnDeviceWidgetEngine {
                 }
             }
         } catch (e: IOException) {
-            if (session.stopped || call.isCanceled()) {
+            if (isCancelled() || call.isCanceled()) {
                 cancelled = true
-                Log.i(TAG, "[${session.id}] stream cancelled cleanly after ${SystemClock.elapsedRealtime() - t0}ms")
+                Log.i(TAG, "[$logId] stream cancelled cleanly after ${SystemClock.elapsedRealtime() - t0}ms")
                 throw CancellationException("DeepSeek stream cancelled")
             }
             throw e
         } finally {
-            session.activeCalls.remove(call)
+            activeCalls.remove(call)
         }
         Log.i(
             TAG,
-            "[${session.id}] stream usage hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} " +
+            "[$logId] stream usage hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} " +
                 "completion=${completionTokens ?: "?"} reasoning=${reasoningTokens ?: "?"} reasoningChars=$reasoningChars " +
                 "total=${totalTokens ?: "?"} finish=${finishReason ?: "?"} cancelled=$cancelled ms=${SystemClock.elapsedRealtime() - t0}",
         )

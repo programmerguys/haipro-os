@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets
  *   - `content write --uri content://org.agentos.agent.widget-config/deepseek` (shell/root only, stdin pipe, never puts key in argv/stdout/logs)
  *   - `content call --uri content://org.agentos.agent.widget-config --method status` (trusted callers, never returns apiKey)
  *   - `content call --uri content://org.agentos.agent.widget-config --method place --arg '{...}'` (shell/root QA trigger)
+ *   - `content call --uri content://org.agentos.agent.widget-config --method update --arg '{"target":"...","request":"..."}'` (shell/root QA in-place hot update)
  *   - `content call --uri content://org.agentos.agent.widget-config --method clear` (shell/root)
  *   - `content call --uri content://org.agentos.agent.widget-config --method reopen --arg '{"id":"..."}'` (shell/root)
  */
@@ -109,6 +110,19 @@ class WidgetConfigProvider : ContentProvider() {
                     val useScreen = obj.optBoolean("captureScreen", true)
                     val msg = runBlocking {
                         SkydiveWidgetBridge.place(ctx, spec) {
+                            if (useScreen) HaiProScreenService.captureWidgetFrame() else null
+                        }
+                    }
+                    JSONObject().put("ok", true).put("message", msg).put("engine", OnDeviceWidgetEngine.statusJson())
+                }
+                "update" -> {
+                    if (!isShell) return reply(JSONObject().put("ok", false).put("error", "SHELL_REQUIRED"))
+                    val rawArg = arg.orEmpty()
+                    val spec = SkydiveWidgetUpdateParser.parse(rawArg)
+                    val optJson = if (rawArg.trim().startsWith("{")) runCatching { JSONObject(rawArg) }.getOrNull() else null
+                    val useScreen = optJson?.optBoolean("captureScreen", false) == true
+                    val msg = runBlocking {
+                        SkydiveWidgetBridge.updateWidget(ctx, spec) {
                             if (useScreen) HaiProScreenService.captureWidgetFrame() else null
                         }
                     }

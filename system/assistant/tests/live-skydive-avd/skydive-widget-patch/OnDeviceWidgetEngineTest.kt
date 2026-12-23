@@ -270,4 +270,85 @@ class OnDeviceWidgetEngineTest {
         val standalonePrompt = OnDeviceWidgetProtocol.buildVisionBoxesUserPrompt(slots, reuseSessionScreenshot = false)
         assertTrue(standalonePrompt.contains("手机屏幕视觉定位器"))
     }
+
+    @Test
+    fun matchesActiveAndPinnedCardsWithPriorityAndRecency() {
+        assertTrue(OnDeviceWidgetProtocol.matchesActiveWidget(null, "pin-1", "咖啡配比"))
+        assertTrue(OnDeviceWidgetProtocol.matchesActiveWidget("   ", "pin-1", "咖啡配比"))
+        assertTrue(OnDeviceWidgetProtocol.matchesActiveWidget("pin-1", "pin-1", "咖啡配比"))
+        assertTrue(OnDeviceWidgetProtocol.matchesActiveWidget("咖啡配比", "pin-1", "咖啡配比"))
+        assertTrue(OnDeviceWidgetProtocol.matchesActiveWidget("咖啡", "pin-1", "咖啡配比"))
+        assertTrue(OnDeviceWidgetProtocol.matchesActiveWidget("aa", "pin-1", "AA分账"))
+        assertFalse(OnDeviceWidgetProtocol.matchesActiveWidget("番茄钟", "pin-1", "咖啡配比"))
+        assertFalse(OnDeviceWidgetProtocol.matchesActiveWidget("pin-2", "pin-1", "咖啡配比"))
+
+        val pins = listOf(
+            PinnedMatchCandidate(id = "pin-old", title = "咖啡手冲配比", updatedAt = 100L),
+            PinnedMatchCandidate(id = "pin-new", title = "咖啡手冲配比表", updatedAt = 200L),
+            PinnedMatchCandidate(id = "pin-exact", title = "咖啡", updatedAt = 50L),
+            PinnedMatchCandidate(id = "pin-pomo", title = "Focus番茄钟", updatedAt = 150L),
+        )
+        // Exact id wins even if older.
+        assertEquals(0, OnDeviceWidgetProtocol.findMatchingPinnedIndex(pins, "pin-old"))
+        // Exact title wins over substring contains even if older.
+        assertEquals(2, OnDeviceWidgetProtocol.findMatchingPinnedIndex(pins, "咖啡"))
+        // Substring contains picks most recently updated tie-breaker.
+        assertEquals(1, OnDeviceWidgetProtocol.findMatchingPinnedIndex(pins, "手冲"))
+        // Case-insensitive match.
+        assertEquals(3, OnDeviceWidgetProtocol.findMatchingPinnedIndex(pins, "focus"))
+        // Unmatched returns null.
+        assertNull(OnDeviceWidgetProtocol.findMatchingPinnedIndex(pins, "不存在的卡片"))
+        assertNull(OnDeviceWidgetProtocol.findMatchingPinnedIndex(emptyList(), "咖啡"))
+    }
+
+    @Test
+    fun preservesPrefixCacheMessagesAndComputesIncrementalSlotsAndUpdatePrompt() {
+        val sys = JSONObject().put("role", "system").put("content", "guide")
+        val u1 = JSONObject().put("role", "user").put("content", "turn1-with-screenshot")
+        val a1 = JSONObject().put("role", "assistant").put("content", "<html>v1</html>")
+        val uCancelled = JSONObject().put("role", "user").put("content", "cancelled-update")
+
+        val (cleanPrefix, hasAssistant1) = OnDeviceWidgetProtocol.trimTrailingCancelledUser(listOf(sys, u1, a1))
+        assertEquals(3, cleanPrefix.size)
+        assertTrue(hasAssistant1)
+        assertEquals("<html>v1</html>", cleanPrefix.last().getString("content"))
+
+        val (trimmed, hasAssistant2) = OnDeviceWidgetProtocol.trimTrailingCancelledUser(listOf(sys, u1, a1, uCancelled))
+        assertEquals(3, trimmed.size)
+        assertTrue(hasAssistant2)
+        assertEquals("<html>v1</html>", trimmed.last().getString("content"))
+
+        // Interrupted Turn 1 (no assistant yet): keeps system + screenshot user message intact!
+        val (turn1Only, hasAssistant3) = OnDeviceWidgetProtocol.trimTrailingCancelledUser(listOf(sys, u1))
+        assertEquals(2, turn1Only.size)
+        assertFalse(hasAssistant3)
+
+        val validEgg = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+        val newSlots = listOf(
+            WidgetSlot("egg", "煮鸡蛋"),
+            WidgetSlot("salmon", "三文鱼"),
+            WidgetSlot("unsafe", "坏图"),
+        )
+        val (reusable, toCrop) = OnDeviceWidgetProtocol.computeIncrementalSlots(
+            newSlots = newSlots,
+            existingImages = mapOf(
+                "egg" to validEgg,
+                "unsafe" to "https://evil.example/a.jpg",
+                "dropped" to validEgg,
+            ),
+        )
+        assertEquals(mapOf("egg" to validEgg), reusable)
+        assertEquals(listOf(WidgetSlot("salmon", "三文鱼"), WidgetSlot("unsafe", "坏图")), toCrop)
+
+        val updatePrompt = OnDeviceWidgetProtocol.buildHtmlUpdatePrompt("把字体放大并加按热量排序", "营养对比", hasPreviousHtml = true)
+        assertTrue(updatePrompt.contains("营养对比"))
+        assertTrue(updatePrompt.contains("把字体放大并加按热量排序"))
+        assertTrue(updatePrompt.contains("直接基于上一版 HTML 原地修改"))
+        assertTrue(updatePrompt.contains("不改图标则省略"))
+        assertTrue(updatePrompt.contains("data-slot"))
+
+        val fallbackPrompt = OnDeviceWidgetProtocol.buildHtmlUpdatePrompt("加个按钮", "旧卡", hasPreviousHtml = false)
+        assertTrue(fallbackPrompt.contains("补充修改要求"))
+        assertTrue(fallbackPrompt.contains("旧卡"))
+    }
 }
