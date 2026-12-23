@@ -212,4 +212,55 @@ class OnDeviceWidgetEngineTest {
         assertFalse(cfg.toSafeJson().toString().contains("sk-test-123456"))
         assertFalse(cfg.toString().contains("sk-test-123456"))
     }
+
+    @Test
+    fun buildsStage1MultimodalUserMessageAndTextOnlyFallback() {
+        val promptWithImg = OnDeviceWidgetProtocol.buildHtmlTurnPrompt(
+            nextTurn = 1,
+            clickedLabel = null,
+            label = "营养对比",
+            request = "对比屏幕上的高蛋白食材",
+            hasScreenshot = true,
+        )
+        assertTrue(promptWithImg.contains("已附带当前手机屏幕截图"))
+        assertTrue(promptWithImg.contains("绝不编造"))
+
+        val fakeB64 = "/9j/4AAQSkZJRg=="
+        val multimodal = OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(promptWithImg, fakeB64)
+        assertEquals("user", multimodal.getString("role"))
+        val contentArr = multimodal.getJSONArray("content")
+        assertEquals(2, contentArr.length())
+        assertEquals("text", contentArr.getJSONObject(0).getString("type"))
+        assertEquals(promptWithImg, contentArr.getJSONObject(0).getString("text"))
+        assertEquals("image_url", contentArr.getJSONObject(1).getString("type"))
+        assertEquals(
+            "data:image/jpeg;base64,$fakeB64",
+            contentArr.getJSONObject(1).getJSONObject("image_url").getString("url"),
+        )
+
+        val promptNoImg = OnDeviceWidgetProtocol.buildHtmlTurnPrompt(
+            nextTurn = 1,
+            clickedLabel = null,
+            label = "AA分账",
+            request = "均摊餐费",
+            hasScreenshot = false,
+        )
+        assertFalse(promptNoImg.contains("已附带当前手机屏幕截图"))
+
+        val textOnlyNull = OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(promptNoImg, null)
+        assertEquals("user", textOnlyNull.getString("role"))
+        assertEquals(promptNoImg, textOnlyNull.getString("content"))
+
+        val textOnlyBlank = OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(promptNoImg, "   ")
+        assertEquals("user", textOnlyBlank.getString("role"))
+        assertEquals(promptNoImg, textOnlyBlank.getString("content"))
+
+        val slots = listOf(WidgetSlot("egg", "溏心煮鸡蛋"))
+        val prefixPrompt = OnDeviceWidgetProtocol.buildVisionBoxesUserPrompt(slots, reuseSessionScreenshot = true)
+        assertTrue(prefixPrompt.contains("基于前面已看到的手机屏幕截图"))
+        assertTrue(prefixPrompt.contains("egg"))
+        assertTrue(prefixPrompt.contains("溏心煮鸡蛋"))
+        val standalonePrompt = OnDeviceWidgetProtocol.buildVisionBoxesUserPrompt(slots, reuseSessionScreenshot = false)
+        assertTrue(standalonePrompt.contains("手机屏幕视觉定位器"))
+    }
 }

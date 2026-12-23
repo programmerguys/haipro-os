@@ -609,19 +609,71 @@ object OnDeviceWidgetProtocol {
         clickedLabel: String?,
         label: String,
         request: String,
+        hasScreenshot: Boolean = false,
     ): String {
         if (nextTurn == 1) {
+            val screenshotHint = if (hasScreenshot) {
+                "消息已附带当前手机屏幕截图：卡片里的名称、数字、价格、克重、参数等务必以截图中真实内容为准，绝不编造；"
+            } else {
+                ""
+            }
             return "请为需求「$label」直接生成一个完整、离线可运行、通透极简的单文件 HTML5 互动微应用。" +
+                screenshotHint +
                 "第 1 行先输出 `<!-- icon: 8行8字符用/分隔 -->` 专属点阵图标（`.` 空白、`#` 主墨 #1B1B1B、`*` 橙色强调点 #FF5A1F），" +
                 "紧接着输出 HTML 文档（不要 markdown 代码块，不要外部 CDN，背景透明，默认紧凑 260–380px 高，" +
                 "初始化后调用 window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))）。" +
-                "仅当当前需求明显受益于展示屏幕实物图（如食物/食材/菜品/商品/穿搭/局部参考图）时，" +
+                "若截图/需求中有清晰且适合放入卡片的实物/菜品/商品图，" +
                 "可在合适位置放最多 4 个 `<img data-slot=\"id\" data-query=\"中文物体名\" alt=\"中文物体名\" " +
                 "style=\"width:64px;height:64px;border-radius:12px;object-fit:cover;background:rgba(0,0,0,0.06);\" />`" +
                 "（静态直出最优；若用 JS 循环渲染，请同时在对象中写明 `id` 与 `query` 字段；不要填 src，不要外部 URL；无需图片时完全不要放）：\n$request"
         }
         return "用户点击了交互按钮「${clickedLabel.orEmpty()}」。请基于当前需求「$label」返回升级/切换后的完整自包含 HTML5 单文件文档" +
             "（仍保持背景透明、无外部 CDN、紧凑一屏、调用 window.LiveFloat?.ready(...)）。不要输出 markdown 代码块或解释。"
+    }
+
+    /**
+     * Builds the Stage 1/N user message for DeepSeek chat/completions.
+     * When [imageBase64] is present, emits an OpenAI-compatible multimodal content array
+     * (`text` + `image_url` data URI); otherwise silently emits a plain text user message.
+     */
+    fun buildHtmlTurnUserMessage(
+        prompt: String,
+        imageBase64: String? = null,
+    ): JSONObject {
+        val b64 = imageBase64?.trim().orEmpty()
+        if (b64.isEmpty()) {
+            return JSONObject().put("role", "user").put("content", prompt)
+        }
+        val content = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", prompt))
+            .put(
+                JSONObject().put("type", "image_url").put(
+                    "image_url",
+                    JSONObject().put("url", "data:image/jpeg;base64,$b64"),
+                ),
+            )
+        return JSONObject().put("role", "user").put("content", content)
+    }
+
+    /** Builds the Stage 2 vision bbox lookup prompt (short text-only follow-up when reusing Stage 1 prefix). */
+    fun buildVisionBoxesUserPrompt(
+        slots: List<WidgetSlot>,
+        reuseSessionScreenshot: Boolean,
+    ): String {
+        val queryList = JSONArray()
+        for (s in slots) {
+            queryList.put(JSONObject().put("id", s.id).put("query", s.query))
+        }
+        val lead = if (reuseSessionScreenshot) {
+            "基于前面已看到的手机屏幕截图，定位下列实物/元素（紧贴物体边缘，不含大面积无关文字或空白）。\n"
+        } else {
+            "你是手机屏幕视觉定位器。请在这张手机截图中定位下列实物/元素（紧贴物体边缘，不要包含大面积无关文字或空白）。\n"
+        }
+        return lead +
+            "只返回 JSON：{\"slots\":[{\"id\":string,\"found\":boolean,\"box\":[ymin,xmin,ymax,xmax]}]}\n" +
+            "坐标为 0 到 1000 的归一化整数（0=上/左，1000=下/右）。" +
+            "画面中不存在、太模糊或无法确定时返回 found:false 且 box:[0,0,0,0]。\n" +
+            "待定位清单：$queryList"
     }
 
     /** Embedded fallback guide matching `float-js/html-widget.md` if asset loading is unavailable. */
@@ -645,7 +697,9 @@ object OnDeviceWidgetProtocol {
         - All user-visible copy must be concise, natural Chinese.
 
         Host bridge API (window.LiveFloat):
-        - Up to 4 optional `<img data-slot="egg" data-query="煮鸡蛋" alt="煮鸡蛋" />` slots (omit `src`). Host patches cutouts via `window.__liveFloatPatchImages(payload)`.
+        - Fast usable v1 first, refine on demand: on turn 1 prioritize delivering a clean, compact, fully working initial version quickly (avoid over-engineering that slows first paint). If a follow-up message arrives in the same session (e.g. bounding-box localization JSON or `Next`/refinement), answer directly and concisely using the existing context.
+        - Turn 1 may include a screenshot of the current phone screen. Always use real names, numbers, prices, weights, and parameters visible in the screenshot — never fabricate them.
+        - Up to 4 optional `<img data-slot="egg" data-query="煮鸡蛋" alt="煮鸡蛋" />` slots (omit `src`) when the screenshot clearly shows real items/dishes/products worth embedding. Host crops them from the original screen and patches via `window.__liveFloatPatchImages(payload)`.
         - Call `window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))` after layout and dynamic height changes.
         - Optional `window.LiveFloat?.next("操作名")` for multi-turn follow-up. Do NOT duplicate host header, Pin, or Close buttons.
     """.trimIndent()

@@ -80,6 +80,22 @@ class SkydiveWidgetTest {
     fun promptMentionsWidgetCommand() {
         val prompt = SkydivePrompts.context(display, SkydiveSignaling.Replies.OVERLAY, SkydiveAbilities(localActions = true, speech = true))
         assertTrue(prompt.contains("@taku widget"))
+        assertTrue(prompt.contains("@taku clear_widget"))
         assertTrue(prompt.contains("工具卡"))
+        assertTrue(prompt.contains("画板"))
+        assertTrue(prompt.contains("计算器"))
+        assertTrue(prompt.contains("对比器"))
+        assertTrue(prompt.contains("计时器"))
+        assertFalse(prompt.contains("看不到屏幕"))
+        assertTrue(prompt.contains("下游卡片引擎会直接看到当前屏幕截图"))
+        assertTrue(prompt.contains("用户意图与核心任务"))
+        assertTrue(prompt.contains("交互形态与控件逻辑"))
+        assertTrue(prompt.contains("需要重点读取/聚焦的屏幕要素"))
+        assertTrue(prompt.contains("建议裁剪贴入的屏幕实物图"))
+        assertTrue(prompt.contains("data-slot/data-query"))
+        assertTrue(prompt.contains("无需裁图"))
+        assertTrue(prompt.contains("y < 0.08"))
+        assertTrue(prompt.contains("y > 0.88"))
+        assertEquals(1, Regex("@taku widget \\{").findAll(prompt).count())
     }
 }

@@ -49,12 +49,14 @@ import java.util.concurrent.atomic.AtomicReference
  * Pure on-device widget engine running directly inside TakuAgent (zero Mac mini, zero ADB, zero VPS).
  *
  * Flow:
- * 1. Captures a clean unoccluded full-res Bitmap via HaiProScreenService (in parallel with Stage 1).
+ * 1. Captures a clean unoccluded full-res Bitmap via HaiProScreenService and encodes ONE 1280px JPEG (q75).
  * 2. Directly streams DeepSeek V4.1 Flash (`https://api.deepseek.com/chat/completions`) for Stage 1
- *    transparent HTML5 + 8×8 dot-matrix icon generation.
+ *    transparent HTML5 + 8×8 dot-matrix icon generation WITH that screenshot attached (silently
+ *    degrading to text-only if capture is unavailable).
  * 3. Starts `org.haipro.liveos.floatqa` via `FloatBridgeProvider` and connects over local abstract
  *    `LocalSocket` (`FastLane`) to push `-3` icon, `-2` HTML5, and `-4` cutout patches.
- * 4. Runs Stage 2 vision bbox lookup + Android native `Bitmap` cropping (1280px q75 -> 280px q80).
+ * 4. Reuses the exact same 1280px JPEG for Stage 2 vision bbox lookup + Android native `Bitmap`
+ *    cropping (280px q80), then promptly recycles the raw `Bitmap`.
  * 5. Handles `selection`, `html_ready`, `html_next`, `pin`, `unpin`, and `error` events locally,
  *    persisting pinned cards into `PinnedWidgetAssetStore` + `PinnedWidgetsStore` for offline reopen.
  */
@@ -187,13 +189,18 @@ internal object OnDeviceWidgetEngine {
         val htmlReadyWaiters = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
         val slotImagesWaiters = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
         val rawScreenRef = AtomicReference<Bitmap?>(null)
+        val visionJpegRef = AtomicReference<ByteArray?>(null)
         @Volatile var screenCaptureMs: Long? = null
+        @Volatile var visionPrepMs: Long? = null
+        @Volatile var visionJpegBytes: Int = 0
+        @Volatile var stage1HasScreenshot: Boolean = false
         val closed = AtomicBoolean(false)
         @Volatile var job: Job? = null
 
         fun htmlReadyKey(slot: Int, turn: Int, sha: String): String = "$slot:$turn:$sha"
 
         fun recycleScreen() {
+            visionJpegRef.set(null)
             val bmp = rawScreenRef.getAndSet(null) ?: return
             if (!bmp.isRecycled) {
                 runCatching { bmp.recycle() }
@@ -232,6 +239,9 @@ internal object OnDeviceWidgetEngine {
                 .put("htmlBytes", htmlSource?.toByteArray(StandardCharsets.UTF_8)?.size ?: 0)
                 .put("slotImagesCount", slotImages?.images?.size ?: 0)
                 .put("screenCaptureMs", screenCaptureMs ?: JSONObject.NULL)
+                .put("visionPrepMs", visionPrepMs ?: JSONObject.NULL)
+                .put("visionJpegBytes", visionJpegBytes)
+                .put("stage1HasScreenshot", stage1HasScreenshot)
                 .put("lastTimings", lastTimings ?: JSONObject.NULL)
                 .put("stage2Timings", lastStage2Timings ?: JSONObject.NULL)
                 .put("lastError", lastError ?: "")
@@ -275,14 +285,10 @@ internal object OnDeviceWidgetEngine {
             )
             active = session
 
-            // 1) Start clean screen capture BEFORE showing floatqa pill (zero card/pill occlusion).
-            //    In parallel, kick off Stage 1 DeepSeek HTML5 eager prefetch immediately!
+            // 1) Capture clean unoccluded screen BEFORE showing floatqa pill, and encode ONE 1280px JPEG (q75)
+            //    to pass directly into Stage 1 (multimodal) and reuse in Stage 2 (vision bbox lookup).
             val guide = loadHtmlGuide(app)
             session.messages.add(JSONObject().put("role", "system").put("content", guide))
-
-            val stage1Deferred = session.scope.async {
-                generateHtmlTurn(session, config, nextTurn = 1, clickedLabel = null)
-            }
 
             val captureStart = SystemClock.elapsedRealtime()
             val captured = if (screenCapture != null) {
@@ -296,10 +302,31 @@ internal object OnDeviceWidgetEngine {
                 val sw = runCatching { OnDeviceBitmapProcessor.toSoftwareBitmap(captured) }.getOrNull()
                 session.rawScreenRef.set(sw)
                 session.screenCaptureMs = SystemClock.elapsedRealtime() - captureStart
-                Log.i(TAG, "[$sessionId] clean screen captured in ${session.screenCaptureMs}ms (${sw?.width}x${sw?.height})")
+                if (sw != null && !sw.isRecycled) {
+                    val prep = runCatching { OnDeviceBitmapProcessor.prepareVisionJpeg(sw) }.getOrNull()
+                    if (prep != null) {
+                        session.visionJpegRef.set(prep.jpegBytes)
+                        session.visionPrepMs = prep.prepMs
+                        session.visionJpegBytes = prep.jpegBytes.size
+                        Log.i(
+                            TAG,
+                            "[$sessionId] clean screen captured in ${session.screenCaptureMs}ms (${sw.width}x${sw.height}), " +
+                                "jpeg ${prep.width}x${prep.height} ${prep.jpegBytes.size}B in ${prep.prepMs}ms",
+                        )
+                    } else {
+                        Log.w(TAG, "[$sessionId] clean screen captured in ${session.screenCaptureMs}ms, jpeg prep failed (falling back to text-only Stage 1)")
+                    }
+                } else {
+                    Log.i(TAG, "[$sessionId] clean screen software copy unavailable (${session.screenCaptureMs}ms)")
+                }
             } else {
                 session.screenCaptureMs = SystemClock.elapsedRealtime() - captureStart
-                Log.i(TAG, "[$sessionId] clean screen capture unavailable (${session.screenCaptureMs}ms)")
+                Log.i(TAG, "[$sessionId] clean screen capture unavailable (${session.screenCaptureMs}ms), degrading to text-only Stage 1")
+            }
+
+            // Kick off Stage 1 DeepSeek HTML5 eager prefetch WITH the screenshot in parallel with floatqa startup.
+            val stage1Deferred = session.scope.async {
+                generateHtmlTurn(session, config, nextTurn = 1, clickedLabel = null)
             }
 
             // 2) Launch floatqa + trigger pill + connect local abstract FastLane socket.
@@ -760,8 +787,11 @@ internal object OnDeviceWidgetEngine {
             return
         }
 
-        // Live Stage 2: DeepSeek Vision bbox lookup + Android native Bitmap cropping.
+        // Live Stage 2: DeepSeek Vision bbox lookup (reusing Stage 1's prefix cache when available)
+        // + Android native Bitmap cropping from the full-res screenshot.
         val rawBitmap = session.rawScreenRef.getAndSet(null)
+        val cachedJpeg = session.visionJpegRef.getAndSet(null)
+        val reusePrefix = session.stage1HasScreenshot && session.messages.isNotEmpty()
         if (config == null || rawBitmap == null || rawBitmap.isRecycled) {
             session.recycleScreen()
             val fallbackMissing = SlotImagesPayload(emptyMap(), stage1.slots.map { it.id })
@@ -774,23 +804,41 @@ internal object OnDeviceWidgetEngine {
         }
 
         val t0 = SystemClock.elapsedRealtime()
-        var visionPrepMs = 0L
+        var visionPrepMs = session.visionPrepMs ?: 0L
         var visionMs = 0L
         var cropMs = 0L
         var imageSizes: Map<String, Int> = emptyMap()
         var visionModel = config.model
         var visionTokens: Int? = null
+        var visionCacheHitTokens: Int? = null
+        var visionCacheMissTokens: Int? = null
         var stage2Error: String? = null
         val allIds = stage1.slots.map { it.id }
 
         val payload: SlotImagesPayload = try {
-            val prep = OnDeviceBitmapProcessor.prepareVisionJpeg(rawBitmap)
-            visionPrepMs = prep.prepMs
-            Log.i(TAG, "[${session.id}] vision jpeg ready ${prep.width}x${prep.height} bytes=${prep.jpegBytes.size} prepMs=${prep.prepMs}ms")
-            val vis = callDeepSeekVisionBoxes(config, prep.jpegBytes, stage1.slots)
+            val vis = if (reusePrefix) {
+                val snapshot = synchronized(session.messages) { ArrayList(session.messages) }
+                Log.i(TAG, "[${session.id}] stage2 reusing Stage 1 session prefix (${snapshot.size} msgs, zero image re-upload)")
+                callDeepSeekVisionBoxes(config, visionJpeg = null, slots = stage1.slots, sessionMessages = snapshot)
+            } else {
+                val visionJpeg = if (cachedJpeg != null) {
+                    Log.i(TAG, "[${session.id}] reusing Stage 1 vision jpeg bytes=${cachedJpeg.size} prepMs=${visionPrepMs}ms")
+                    cachedJpeg
+                } else {
+                    val prep = OnDeviceBitmapProcessor.prepareVisionJpeg(rawBitmap)
+                    visionPrepMs = prep.prepMs
+                    session.visionPrepMs = prep.prepMs
+                    session.visionJpegBytes = prep.jpegBytes.size
+                    Log.i(TAG, "[${session.id}] vision jpeg ready ${prep.width}x${prep.height} bytes=${prep.jpegBytes.size} prepMs=${prep.prepMs}ms")
+                    prep.jpegBytes
+                }
+                callDeepSeekVisionBoxes(config, visionJpeg = visionJpeg, slots = stage1.slots, sessionMessages = null)
+            }
             visionMs = vis.visionMs
             visionModel = vis.model
             visionTokens = vis.totalTokens
+            visionCacheHitTokens = vis.cacheHitTokens
+            visionCacheMissTokens = vis.cacheMissTokens
             val missingSet = LinkedHashSet<String>(vis.missing)
             var foundImages: Map<String, String> = emptyMap()
             if (vis.found.isNotEmpty()) {
@@ -868,6 +916,9 @@ internal object OnDeviceWidgetEngine {
             .put("imageBytes", sizesJson)
             .put("visionModel", visionModel)
             .put("visionTokens", visionTokens ?: JSONObject.NULL)
+            .put("reusedPrefix", reusePrefix)
+            .put("cacheHitTokens", visionCacheHitTokens ?: JSONObject.NULL)
+            .put("cacheMissTokens", visionCacheMissTokens ?: JSONObject.NULL)
             .put("acked", ack?.optString("type") == "slot_images")
         if (stage2Error != null) s2.put("error", stage2Error)
         session.lastStage2Timings = s2
@@ -882,8 +933,18 @@ internal object OnDeviceWidgetEngine {
         clickedLabel: String?,
     ): Stage1Result {
         val t0 = SystemClock.elapsedRealtime()
-        val prompt = OnDeviceWidgetProtocol.buildHtmlTurnPrompt(nextTurn, clickedLabel, session.label, session.request)
-        session.messages.add(JSONObject().put("role", "user").put("content", prompt))
+        val stage1Jpeg = if (nextTurn == 1) session.visionJpegRef.get() else null
+        val imageBase64 = stage1Jpeg?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+        val hasScreenshot = !imageBase64.isNullOrEmpty()
+        if (nextTurn == 1) session.stage1HasScreenshot = hasScreenshot
+        val prompt = OnDeviceWidgetProtocol.buildHtmlTurnPrompt(
+            nextTurn = nextTurn,
+            clickedLabel = clickedLabel,
+            label = session.label,
+            request = session.request,
+            hasScreenshot = hasScreenshot,
+        )
+        session.messages.add(OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(prompt, imageBase64))
 
         var lastErr: Exception? = null
         for (attempt in 0 until 3) {
@@ -896,6 +957,9 @@ internal object OnDeviceWidgetEngine {
                 val timings = JSONObject()
                     .put("turn", nextTurn)
                     .put("engine", "html")
+                    .put("hasScreenshot", hasScreenshot)
+                    .put("screenCaptureMs", session.screenCaptureMs ?: JSONObject.NULL)
+                    .put("visionPrepMs", session.visionPrepMs ?: JSONObject.NULL)
                     .put("ttftMs", gen.ttftMs ?: JSONObject.NULL)
                     .put("streamMs", gen.streamMs)
                     .put("totalMs", SystemClock.elapsedRealtime() - t0)
@@ -904,6 +968,9 @@ internal object OnDeviceWidgetEngine {
                     .put("attempt", attempt + 1)
                     .put("hasIcon", iconMatrix != null)
                     .put("slotCount", slots.size)
+                    .put("cacheHitTokens", gen.cacheHitTokens ?: JSONObject.NULL)
+                    .put("cacheMissTokens", gen.cacheMissTokens ?: JSONObject.NULL)
+                    .put("totalTokens", gen.totalTokens ?: JSONObject.NULL)
                 return Stage1Result(
                     turn = nextTurn,
                     html = html,
@@ -934,6 +1001,9 @@ internal object OnDeviceWidgetEngine {
         val ttftMs: Long?,
         val streamMs: Long,
         val reportedModel: String?,
+        val cacheHitTokens: Int? = null,
+        val cacheMissTokens: Int? = null,
+        val totalTokens: Int? = null,
     )
 
     private fun streamDeepSeekChat(
@@ -944,6 +1014,9 @@ internal object OnDeviceWidgetEngine {
         val t0 = SystemClock.elapsedRealtime()
         var ttftMs: Long? = null
         var reportedModel: String? = null
+        var cacheHitTokens: Int? = null
+        var cacheMissTokens: Int? = null
+        var totalTokens: Int? = null
         val msgArray = JSONArray()
         synchronized(messages) {
             for (m in messages) msgArray.put(m)
@@ -951,6 +1024,7 @@ internal object OnDeviceWidgetEngine {
         val bodyJson = JSONObject()
             .put("model", config.model)
             .put("stream", true)
+            .put("stream_options", JSONObject().put("include_usage", true))
             .put("thinking", JSONObject().put("type", "disabled"))
             .put("temperature", 0.12)
             .put("max_tokens", maxTokens)
@@ -982,6 +1056,11 @@ internal object OnDeviceWidgetEngine {
                     val payload = runCatching { JSONObject(data) }.getOrNull() ?: continue
                     val model = payload.optString("model", "").trim()
                     if (model.isNotEmpty()) reportedModel = model
+                    payload.optJSONObject("usage")?.let { usage ->
+                        if (usage.has("prompt_cache_hit_tokens")) cacheHitTokens = usage.optInt("prompt_cache_hit_tokens")
+                        if (usage.has("prompt_cache_miss_tokens")) cacheMissTokens = usage.optInt("prompt_cache_miss_tokens")
+                        if (usage.has("total_tokens")) totalTokens = usage.optInt("total_tokens")
+                    }
                     val choices = payload.optJSONArray("choices") ?: continue
                     if (choices.length() == 0) continue
                     val delta = choices.optJSONObject(0)?.optJSONObject("delta")?.optString("content", "").orEmpty()
@@ -991,11 +1070,15 @@ internal object OnDeviceWidgetEngine {
                 }
             }
         }
+        Log.i(TAG, "stream usage hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} total=${totalTokens ?: "?"}")
         return StreamGenResult(
             text = full.toString(),
             ttftMs = ttftMs,
             streamMs = SystemClock.elapsedRealtime() - t0,
             reportedModel = reportedModel,
+            cacheHitTokens = cacheHitTokens,
+            cacheMissTokens = cacheMissTokens,
+            totalTokens = totalTokens,
         )
     }
 
@@ -1004,41 +1087,36 @@ internal object OnDeviceWidgetEngine {
         val missing: List<String>,
         val model: String,
         val totalTokens: Int?,
+        val cacheHitTokens: Int?,
+        val cacheMissTokens: Int?,
         val visionMs: Long,
     )
 
     private fun callDeepSeekVisionBoxes(
         config: DeepSeekWidgetConfig,
-        visionJpeg: ByteArray,
+        visionJpeg: ByteArray?,
         slots: List<WidgetSlot>,
+        sessionMessages: List<JSONObject>?,
     ): VisionBoxResult {
         val t0 = SystemClock.elapsedRealtime()
-        val queryList = JSONArray()
-        for (s in slots) {
-            queryList.put(JSONObject().put("id", s.id).put("query", s.query))
+        val reusePrefix = !sessionMessages.isNullOrEmpty()
+        val promptText = OnDeviceWidgetProtocol.buildVisionBoxesUserPrompt(slots, reuseSessionScreenshot = reusePrefix)
+        val messages = JSONArray()
+        if (reusePrefix) {
+            for (m in sessionMessages!!) messages.put(m)
+            messages.put(JSONObject().put("role", "user").put("content", promptText))
+        } else {
+            val jpeg = requireNotNull(visionJpeg) { "Missing vision JPEG for standalone Stage 2 call" }
+            val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+            messages.put(OnDeviceWidgetProtocol.buildHtmlTurnUserMessage(promptText, b64))
         }
-        val promptText =
-            "你是手机屏幕视觉定位器。请在这张手机截图中定位下列实物/元素（紧贴物体边缘，不要包含大面积无关文字或空白）。\n" +
-                "只返回 JSON：{\"slots\":[{\"id\":string,\"found\":boolean,\"box\":[ymin,xmin,ymax,xmax]}]}\n" +
-                "其中坐标是 0 到 1000 的归一化整数（0=上/左，1000=下/右）。" +
-                "如果画面中不存在、太模糊或无法确定该物体，必须返回 found:false 且 box:[0,0,0,0]。\n" +
-                "待定位清单：$queryList"
-        val b64 = Base64.encodeToString(visionJpeg, Base64.NO_WRAP)
-        val content = JSONArray()
-            .put(JSONObject().put("type", "text").put("text", promptText))
-            .put(
-                JSONObject().put("type", "image_url").put(
-                    "image_url",
-                    JSONObject().put("url", "data:image/jpeg;base64,$b64"),
-                ),
-            )
         val bodyJson = JSONObject()
             .put("model", config.model)
             .put("thinking", JSONObject().put("type", "disabled"))
             .put("temperature", 0)
             .put("max_tokens", 400)
             .put("response_format", JSONObject().put("type", "json_object"))
-            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            .put("messages", messages)
             .toString()
 
         val req = Request.Builder()
@@ -1066,12 +1144,20 @@ internal object OnDeviceWidgetEngine {
                     val (found, missing) = OnDeviceWidgetProtocol.parseVisionBoxesResponse(rawContent, slots)
                     val usage = json.optJSONObject("usage")
                     val totalTokens = if (usage != null && usage.has("total_tokens")) usage.optInt("total_tokens") else null
+                    val cacheHitTokens = if (usage != null && usage.has("prompt_cache_hit_tokens")) usage.optInt("prompt_cache_hit_tokens") else null
+                    val cacheMissTokens = if (usage != null && usage.has("prompt_cache_miss_tokens")) usage.optInt("prompt_cache_miss_tokens") else null
                     val model = json.optString("model", config.model).ifBlank { config.model }
+                    Log.i(
+                        TAG,
+                        "vision usage reusePrefix=$reusePrefix hit=${cacheHitTokens ?: "?"} miss=${cacheMissTokens ?: "?"} total=${totalTokens ?: "?"}",
+                    )
                     return VisionBoxResult(
                         found = found,
                         missing = missing,
                         model = model,
                         totalTokens = totalTokens,
+                        cacheHitTokens = cacheHitTokens,
+                        cacheMissTokens = cacheMissTokens,
                         visionMs = SystemClock.elapsedRealtime() - t0,
                     )
                 }

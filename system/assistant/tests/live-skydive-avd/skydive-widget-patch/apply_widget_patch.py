@@ -256,22 +256,63 @@ def main() -> int:
 
     # 1. SkydivePrompts.kt
     prompts = skydive / 'SkydivePrompts.kt'
-    replace_once(
+    replace_any(
         prompts,
-        '            "Every request gets a visible answer: a mark, or the finished action itself. Report only the result you " +',
-        '            "When the user asks for an interactive widget, mini tool or floating card (工具卡/小工具/悬浮卡/互动卡片) on the current screen, " +\n'
+        [
+            '            "When the user asks for an interactive widget, mini tool or floating card (工具卡/小工具/悬浮卡/互动卡片) on the current screen, " +\n'
+            '            "use @taku widget instead of only circling or replying with plain text. " +\n'
+            '            "Every request gets a visible answer: a mark, widget pill, or the finished action itself. Report only the result you " +',
+            '            "Every request gets a visible answer: a mark, or the finished action itself. Report only the result you " +',
+        ],
+        '            "When the user wants an interactive widget, mini tool, floating card, drawing board, calculator, comparator, or timer on the current screen, " +\n'
+        '            "or wants to turn on-screen content into an interactive UI (工具卡/小工具/悬浮卡/互动卡片/画板/计算器/对比器/计时器/做成可交互界面), " +\n'
         '            "use @taku widget instead of only circling or replying with plain text. " +\n'
         '            "Every request gets a visible answer: a mark, widget pill, or the finished action itself. Report only the result you " +',
     )
-    replace_once(
-        prompts,
-        '            "@taku look x,y = the next frames show the area around image pixels x,y enlarged in a framed box, for small text. " +',
+    old_widget_prompt_line = (
         '            "@taku widget {\\"label\\":\\"短标题\\",\\"x\\":X,\\"y\\":Y,\\"request\\":\\"完整可交互工具卡需求\\"} = place an interactive floating MDX tool card pill on the current screen " +\n'
         '            "(Xiaohongshu, WeChat, K-line, menu, pricing, comparison, calculator, etc.). x,y are image pixels (or normalized 0..1) near the relevant button/area; label is 2-6 Chinese chars; " +\n'
         '            "request describes the exact interactive slider/visual tool to build plus key numbers visible on screen. Use this whenever the user asks to put a widget/tool card on screen; do not only draw a circle or reply in text. " +\n'
         '            "After placing it, tell the user briefly to tap the black pill.\\n" +\n'
+    )
+    old_clear_prompt_line = (
         '            "@taku clear_widget = completely remove and dismiss the active floating widget card and its entry pill (do not collapse). Use this when the user asks to clear/close/remove the card or widget (清空/关掉/关闭/移除卡片或工具卡).\\n" +\n'
-        '            "@taku look x,y = the next frames show the area around image pixels x,y enlarged in a framed box, for small text. " +',
+    )
+    look_prompt_line = '            "@taku look x,y = the next frames show the area around image pixels x,y enlarged in a framed box, for small text. " +'
+    prev_v6_blind_block = (
+        '            "@taku widget {\\"label\\":\\"短标题\\",\\"x\\":X,\\"y\\":Y,\\"request\\":\\"详尽自包含需求\\"} = 在当前屏幕放置端侧生成的透明无重背景、一屏紧凑的自由 HTML5/Canvas 互动卡片胶囊" +\n'
+        '            "（带专属 8×8 点阵图标，支持从当前屏幕自动裁剪实物图贴入卡片）。关键约束：下游第一阶段看不到屏幕，完全依赖你的 request！" +\n'
+        '            "因此 request 严禁只写一句笼统标题，必须详尽、自包含（紧凑精炼，≤900字，合法单行JSON且request内避免未转义双引号），按需提供以下 4 个部分：\\n" +\n'
+        '            "  1. 当前场景与目标（Context & Goal）：说明当前是什么 App/页面（如小红书笔记、微信聊天、商品页、菜单、K线等）及用户想完成的核心任务。\\n" +\n'
+        '            "  2. 交互形态与控件（Interactions）：具体说明需要的交互（如滑杆、步进器、点击切换排序/筛选、勾选清单、自由绘画 Canvas、计时器/番茄钟、小游戏等；不局限于滑杆）、默认初始态和实时联动逻辑。\\n" +\n'
+        '            "  3. 屏幕上的真实数据（Exact On-Screen Data）：把当前屏幕肉眼可见的关键实体名、数字、价格、克重、热量、配比、时间、选项、公式或要点原样抄入 request，绝不省略让下游瞎编。\\n" +\n'
+        '            "  4. 可裁剪的屏幕实物图（Screen Cutout Images，仅屏幕上有合适图片时提供，最多 4 张）：明确列出每张图的物体名称、视觉特征和大致位置（如「从屏幕裁剪实物图贴入：1. 溏心煮鸡蛋(左上)；2. 香煎三文鱼(中部)；3. 蒜香大虾(右下)」），让下游声明对应 data-slot/data-query 图槽；纯计算/画板/无图场景则说明「无需裁图」。\\n" +\n'
+        '            "字段与落点规范：label 为 2–6 个中文字符的直白短标题（如「营养对比」「AA分账」「自由画板」）；" +\n'
+        '            "x,y 为图像像素或 0..1 归一化坐标，贴近相关内容边缘，避开顶部系统状态栏（y < 0.08）和底部导航栏（y > 0.88），尽量不遮挡核心正文。\\n" +\n'
+        '            "放置后回复：后台已自动开始预生成，放好胶囊后只需简短一句话提示用户点黑胶囊打开，不要口头长篇复述卡片内容。\\n" +\n'
+        '            "@taku clear_widget = 彻底销毁并关闭当前悬浮工具卡及其入口胶囊（不收纳）。用户要求清空/关掉/关闭/移除卡片或工具卡时调用。\\n" +\n'
+    )
+    replace_any(
+        prompts,
+        [
+            prev_v6_blind_block + look_prompt_line,
+            old_widget_prompt_line + old_widget_prompt_line + old_clear_prompt_line + look_prompt_line,
+            old_widget_prompt_line + old_clear_prompt_line + look_prompt_line,
+            old_widget_prompt_line + look_prompt_line,
+            look_prompt_line,
+        ],
+        '            "@taku widget {\\"label\\":\\"短标题\\",\\"x\\":X,\\"y\\":Y,\\"request\\":\\"详尽自包含需求\\"} = 在当前屏幕放置端侧生成的透明无重背景、一屏紧凑的自由 HTML5/Canvas 互动卡片胶囊" +\n'
+        '            "（带专属 8×8 点阵图标，支持从当前屏幕自动高清裁剪实物图贴入卡片）。" +\n'
+        '            "下游卡片引擎会直接看到当前屏幕截图，但仍需要你在 request 中把以下 4 块必要信息写详细（紧凑精炼，≤900字，合法单行JSON且request内避免未转义双引号）：\\n" +\n'
+        '            "  1. 用户意图与核心任务：说明用户想在这页干什么（算/比/画/计时/操作等）。\\n" +\n'
+        '            "  2. 交互形态与控件逻辑：具体要哪些控件（如滑杆、步进器、排序切换、筛选、勾选、自由画板 Canvas、计时器、小游戏等）、默认初始态和联动方式。\\n" +\n'
+        '            "  3. 需要重点读取/聚焦的屏幕要素：指明屏幕里要重点提取或对比的条目、关键数字或区域（避免信息太多抓偏重点）。\\n" +\n'
+        '            "  4. 建议裁剪贴入的屏幕实物图（按需，最多 4 项）：若画面里有适合贴进卡片的实物/菜品/商品图，点名列出物体名及位置提示（如「1. 溏心煮鸡蛋(左上)；2. 香煎三文鱼(中部)」），让下游声明 data-slot/data-query 图槽；无需裁图则注明「无需裁图」。\\n" +\n'
+        '            "字段与落点规范：label 为 2–6 个中文字符的直白短标题（如「营养对比」「AA分账」「自由画板」）；" +\n'
+        '            "x,y 为图像像素或 0..1 归一化坐标，贴近相关内容边缘，避开顶部系统状态栏（y < 0.08）和底部导航栏（y > 0.88），尽量不遮挡核心正文。\\n" +\n'
+        '            "放置后回复：后台已自动开始预生成，放好胶囊后只需简短一句话提示用户点黑胶囊打开，不要口头长篇复述卡片内容。\\n" +\n'
+        '            "@taku clear_widget = 彻底销毁并关闭当前悬浮工具卡及其入口胶囊（不收纳）。用户要求清空/关掉/关闭/移除卡片或工具卡时调用。\\n" +\n'
+        + look_prompt_line,
     )
 
     # 2. SkydiveCommands.kt
@@ -279,6 +320,13 @@ def main() -> int:
     replace_any(
         commands,
         [
+            '    /** Place an interactive floating MDX widget pill via the Mac mini bridge. */\n'
+            '    data class Widget(\n'
+            '        val spec: SkydiveWidgetSpec,\n'
+            '    ) : ScreenCommand\n\n'
+            '    /** Completely remove the active floating MDX widget card and pill. */\n'
+            '    data object ClearWidget : ScreenCommand\n'
+            '}',
             '    /** Place an interactive floating MDX widget pill via the Mac mini bridge. */\n'
             '    data class Widget(\n'
             '        val spec: SkydiveWidgetSpec,\n'
@@ -291,11 +339,11 @@ def main() -> int:
             '    ) : ScreenCommand\n'
             '}',
         ],
-        '    /** Place an interactive floating MDX widget pill via the Mac mini bridge. */\n'
+        '    /** Place an interactive floating widget pill via the on-device widget engine. */\n'
         '    data class Widget(\n'
         '        val spec: SkydiveWidgetSpec,\n'
         '    ) : ScreenCommand\n\n'
-        '    /** Completely remove the active floating MDX widget card and pill. */\n'
+        '    /** Completely remove the active floating widget card and pill. */\n'
         '    data object ClearWidget : ScreenCommand\n'
         '}',
     )
@@ -621,42 +669,45 @@ def main() -> int:
         '    <domain includeSubdomains="false">192.168.1.4</domain>',
     )
 
-    # 8. Bump versionCode -> 40 and versionName -> 0.5.23-widget5
+    # 8. Bump versionCode -> 41 and versionName -> 0.5.23-widget6
     app_json = agent_app / 'app.json'
     replace_any(
         app_json,
         [
+            '    "version": "0.5.23-widget5",\n',
             '    "version": "0.5.23-widget4",\n',
             '    "version": "0.5.23-widget3",\n',
             '    "version": "0.5.23-widget2",\n',
             '    "version": "0.5.23-widget1",\n',
             '    "version": "0.5.23",\n',
         ],
-        '    "version": "0.5.23-widget5",\n',
+        '    "version": "0.5.23-widget6",\n',
     )
     replace_any(
         app_json,
         [
+            '      "versionCode": 40,\n',
             '      "versionCode": 39,\n',
             '      "versionCode": 38,\n',
             '      "versionCode": 37,\n',
             '      "versionCode": 36,\n',
             '      "versionCode": 35,\n',
         ],
-        '      "versionCode": 40,\n',
+        '      "versionCode": 41,\n',
     )
     app_gradle = agent_app / 'android/app/build.gradle'
     if app_gradle.is_file():
         replace_any(
             app_gradle,
             [
+                '        versionCode 40\n        versionName "0.5.23-widget5"',
                 '        versionCode 39\n        versionName "0.5.23-widget4"',
                 '        versionCode 38\n        versionName "0.5.23-widget3"',
                 '        versionCode 37\n        versionName "0.5.23-widget2"',
                 '        versionCode 36\n        versionName "0.5.23-widget1"',
                 '        versionCode 35\n        versionName "0.5.23"',
             ],
-            '        versionCode 40\n        versionName "0.5.23-widget5"',
+            '        versionCode 41\n        versionName "0.5.23-widget6"',
         )
 
     print('[done] All Skydive widget patches applied.')
