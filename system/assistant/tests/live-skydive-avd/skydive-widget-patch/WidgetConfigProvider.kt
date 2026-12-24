@@ -6,13 +6,20 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.runBlocking
 import org.agentos.agent.home.TakuCallerAccess
 import org.agentos.agent.home.assistant.HaiProScreenService
 import org.agentos.agent.home.panels.PinnedWidgetAssetStore
 import org.agentos.agent.home.panels.PinnedWidgetsStore
+import org.agentos.agent.live.service.OptionBubbleOverlay
+import org.agentos.agent.live.service.SessionNotice
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.nio.charset.StandardCharsets
@@ -81,13 +88,52 @@ class WidgetConfigProvider : ContentProvider() {
         return try {
             val result = when (method) {
                 "status" -> {
+                    val optionsSnapshot = runOnMain { OptionBubbleOverlay.statusJson() } ?: JSONObject().put("count", 0)
                     val out = OnDeviceWidgetConfig.statusJson(ctx)
                         .put("ok", true)
                         .put("hasAccessibilityService", HaiProScreenService.available())
                         .put("pinnedCount", PinnedWidgetsStore.get(ctx).widgets.value.size)
                         .put("pinnedAssetsCount", PinnedWidgetAssetStore.get(ctx).count())
                         .put("engine", OnDeviceWidgetEngine.statusJson())
+                        .put("options", optionsSnapshot)
+                        .put("proactivePulse", ProactiveScreenConfig.statusJson(ctx))
                     out
+                }
+                "options_status" -> {
+                    val optionsSnapshot = runOnMain { OptionBubbleOverlay.statusJson() } ?: JSONObject().put("count", 0)
+                    JSONObject().put("ok", true).put("options", optionsSnapshot)
+                }
+                "options_show" -> {
+                    if (!isShell) return reply(JSONObject().put("ok", false).put("error", "SHELL_REQUIRED"))
+                    val raw = arg.orEmpty().trim()
+                    val display = SkydiveDisplay(1080, 2424, 1080, 2424)
+                    val specs = SkydiveOptionParser.parse(raw, display)
+                    val placed =
+                        runOnMain {
+                            OptionBubbleOverlay.show(ctx, specs) { click ->
+                                SessionNotice.show(ctx, "已选择：${click.label}", SessionNotice.SHORT_MS)
+                            }
+                        } ?: 0
+                    val optionsSnapshot = runOnMain { OptionBubbleOverlay.statusJson() } ?: JSONObject().put("count", 0)
+                    JSONObject().put("ok", placed > 0).put("placed", placed).put("options", optionsSnapshot)
+                }
+                "options_clear" -> {
+                    if (!isShell) return reply(JSONObject().put("ok", false).put("error", "SHELL_REQUIRED"))
+                    val target = SkydiveOptionParser.parseClearTarget(arg.orEmpty())
+                    val removed = runOnMain { OptionBubbleOverlay.clear(target) } ?: 0
+                    val optionsSnapshot = runOnMain { OptionBubbleOverlay.statusJson() } ?: JSONObject().put("count", 0)
+                    JSONObject().put("ok", true).put("removed", removed).put("options", optionsSnapshot)
+                }
+                "setProactive" -> {
+                    if (!isShell) return reply(JSONObject().put("ok", false).put("error", "SHELL_REQUIRED"))
+                    val obj = JSONObject(arg.orEmpty().ifBlank { "{}" })
+                    ProactiveScreenConfig.save(
+                        ctx,
+                        enabled = if (obj.has("enabled")) obj.optBoolean("enabled") else null,
+                        settleMs = if (obj.has("settleMs")) obj.optLong("settleMs") else null,
+                        cooldownMs = if (obj.has("cooldownMs")) obj.optLong("cooldownMs") else null,
+                    )
+                    JSONObject().put("ok", true).put("proactivePulse", ProactiveScreenConfig.statusJson(ctx))
                 }
                 "setOnDevice" -> {
                     if (!isShell) return reply(JSONObject().put("ok", false).put("error", "SHELL_REQUIRED"))
@@ -152,6 +198,25 @@ class WidgetConfigProvider : ContentProvider() {
     }
 
     private fun reply(json: JSONObject) = Bundle().apply { putString("result", json.toString()) }
+
+    private fun <T> runOnMain(block: () -> T): T? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val ref = AtomicReference<T>()
+        val err = AtomicReference<Throwable>()
+        val latch = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            try {
+                ref.set(block())
+            } catch (t: Throwable) {
+                err.set(t)
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        err.get()?.let { throw RuntimeException(it) }
+        return ref.get()
+    }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
         throw UnsupportedOperationException("Use content call")
