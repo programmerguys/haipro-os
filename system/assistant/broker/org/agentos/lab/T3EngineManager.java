@@ -470,6 +470,18 @@ final class T3EngineManager {
      */
     T3EngineBackend.Outcome runTurn(String thread, String turnId, String prompt, JSONArray viewTurns,
                                     T3EngineBackend.Listener listener, BooleanSupplier cancelled) throws Exception {
+        return runTurn(thread, turnId, prompt, viewTurns, null, null, null, listener, cancelled);
+    }
+
+    T3EngineBackend.Outcome runTurn(String thread, String turnId, String prompt, JSONArray viewTurns,
+                                    JSONObject proactiveEvents, JSONObject glassesContext,
+                                    T3EngineBackend.Listener listener, BooleanSupplier cancelled) throws Exception {
+        return runTurn(thread, turnId, prompt, viewTurns, proactiveEvents, glassesContext, null, listener, cancelled);
+    }
+
+    T3EngineBackend.Outcome runTurn(String thread, String turnId, String prompt, JSONArray viewTurns,
+                                    JSONObject proactiveEvents, JSONObject glassesContext, JSONObject recentGlassesCalls,
+                                    T3EngineBackend.Listener listener, BooleanSupplier cancelled) throws Exception {
         boolean mirror = !owns(thread);
         if (mirror) recordMirrorTurn(thread, turnId);
         boolean healed = false, rebound = false;
@@ -481,6 +493,15 @@ final class T3EngineManager {
             boolean withContext = !digest.isEmpty() && !digest.equals(contextDigest(thread));
             String recap = mirror ? recap(viewTurns, mirrorTurns(thread), turnId, t3Thread(thread).isEmpty()) : "";
             String message = compose(withContext ? personal : null, withContext ? project : null, recap, prompt);
+            if (recentGlassesCalls != null) {
+                message = "<haipro_recent_glasses_calls>\n" + recentGlassesCalls.toString() + "\n</haipro_recent_glasses_calls>\n\n" + message;
+            }
+            if (glassesContext != null) {
+                message = "<haipro_glasses_context>\n" + glassesContext.toString() + "\n</haipro_glasses_context>\n\n" + message;
+            }
+            if (proactiveEvents != null) {
+                message = "<haipro_proactive_events>\n" + proactiveEvents.toString() + "\n</haipro_proactive_events>\n\n" + message;
+            }
             boolean[] sent = {false};
             T3EngineBackend.Listener wrapped = new T3EngineBackend.Listener() {
                 @Override public void bound(String t3Thread) throws Exception {
@@ -490,6 +511,9 @@ final class T3EngineManager {
                 @Override public void sent() throws Exception {
                     sent[0] = true;
                     if (withContext) noteContext(thread, digest);
+                    if (proactiveEvents != null) {
+                        ProactiveEvents.surfacedShared(thread, proactiveEvents, turnId);
+                    }
                     listener.sent();
                 }
                 @Override public void status(String status) throws Exception { listener.status(status); }

@@ -71,6 +71,8 @@ final class BotEventTriggerRouter {
     volatile SupervisorPulseScheduler.Delivery delivery;
     /** The turn carrying a marker (production: {@link SessionDirectory#markedTurn}). */
     volatile SupervisorPulseScheduler.Replies replies;
+    /** Optional callback fired when a Bot returns a non-{@code no_reply} report (zero keyword filtering). */
+    volatile java.util.function.Consumer<JSONObject> reportSink;
 
     BotEventTriggerRouter(ProjectSupervisorStore store, ZoneId zone) {
         this.store = store;
@@ -497,7 +499,30 @@ final class BotEventTriggerRouter {
         }
         store.editTriggerState(id, (fresh, s) -> outcome(s, "reported", now).remove("pending"));
         store.recordResult(id, reply);
+        emitReport(id, marker, reply);
         return new JSONObject().put("action", "reported");
+    }
+
+    private void emitReport(String id, String marker, String reply) {
+        java.util.function.Consumer<JSONObject> sink = reportSink;
+        if (sink == null) return;
+        try {
+            JSONObject row = store.get(id);
+            String name = row == null ? id : row.optString("name", id);
+            JSONObject report = new JSONObject()
+                    .put("source", "bot_report")
+                    .put("category", "bot_trigger")
+                    .put("sender", name)
+                    .put("channel", id)
+                    .put("title", name + " 有新进展")
+                    .put("summary", reply)
+                    .put("priority", "high")
+                    .put("dedupeKey", "bot:" + id + ":" + marker)
+                    .put("metadata", new JSONObject().put("projectId", id).put("fromProjectId", id));
+            sink.accept(report);
+        } catch (Exception failed) {
+            System.err.println("HaiPro bot report sink: " + failed.getMessage());
+        }
     }
 
     // ---------------------------------------------------------------- the prompt

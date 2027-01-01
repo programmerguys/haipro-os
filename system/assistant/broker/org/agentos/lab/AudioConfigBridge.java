@@ -14,9 +14,28 @@ final class AudioConfigBridge {
  private static final Map<LocalSocket,BlockingQueue<String>> subscribers=new ConcurrentHashMap<>();
  private static final String GROK_LIVE_PROFILE="fal-grok";
  private static final String GEMINI_LIVE_PROFILE="gemini-live";
+ static final String DEFAULT_LIVE_MODEL="gemini-live-1";
+ static final List<String> LIVE_MODELS=List.of("gemini-live-1","gemini-4-live","gemini-3.8-live","gemini-3.8-live-extended-thinking");
+ static final String DEFAULT_LIVE_VOICE="Zephyr";
+ static final List<String> LIVE_VOICES=List.of("Zephyr","Kore","Puck","Aoede","Leda","Sulafat","Charon","Fenrir","Orus","Achernar");
+ private static final java.util.regex.Pattern LIVE_MODEL_PATTERN=java.util.regex.Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+ private static final java.util.regex.Pattern LIVE_VOICE_PATTERN=java.util.regex.Pattern.compile("^[A-Za-z]{2,32}$");
  /** Live Talk's provider until the user picks one in Taku Audio; Grok Voice via fal stays selectable. */
  static final String DEFAULT_LIVE_PROFILE=GEMINI_LIVE_PROFILE;
  static final Set<String> LIVE_PROFILES=Set.of(GROK_LIVE_PROFILE,GEMINI_LIVE_PROFILE);
+ static final String DEFAULT_FISH_MODEL="s2-pro";
+ static final String DEFAULT_FISH_VOICE_ID="faccba1a8ac54016bcfc02761285e67f";
+ private static final java.util.regex.Pattern FISH_MODEL_PATTERN=java.util.regex.Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+ private static final java.util.regex.Pattern FISH_VOICE_ID_PATTERN=java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{4,64}$");
+ private static final String[][] FISH_VOICES={
+  {"NEIGHBOUR","温柔邻家","faccba1a8ac54016bcfc02761285e67f"},
+  {"STUDENT","女大学生","5c353fdb312f4888836a9a5680099ef0"},
+  {"HONG_KONG_DUB","经典港片配音","ef1550af3f524846ac0413c7934e572a"},
+  {"RADIO_HOST","磁性电台女生","213197c413fa4f158ca451b093914428"},
+  {"LIVELY","活力女声","bf6c479f5a384b8d857310030035824b"},
+  {"TONY_LEUNG","无间道梁朝伟","5472806bfdbd48d3b10bc4a554b8b480"},
+  {"ANDY_LAU","无间道刘德华","f323df466afd4a2cba08676f95b2ed66"},
+ };
  private static boolean started;
  private static LocalServerSocket early;
  /** Takes the socket name before the user unlocks, so an app can't hold it first (see TaskBroker). */
@@ -119,9 +138,41 @@ final class AudioConfigBridge {
   Object profileId=audio.has("liveProfileId")?audio.opt("liveProfileId"):DEFAULT_LIVE_PROFILE;
   if(!(profileId instanceof String)||!LIVE_PROFILES.contains(profileId))
    throw new AudioConfigFailure("SETTINGS_UNREADABLE","Select the Live Talk provider again");
-  JSONObject gemini=NativeBridge.byok.geminiSettings();
+  JSONObject gemini=new JSONObject(NativeBridge.byok.geminiSettings().toString());
+  String model=audio.opt("liveModel") instanceof String s&&LIVE_MODEL_PATTERN.matcher(s.trim().replaceFirst("^models/","")).matches()?s.trim().replaceFirst("^models/",""):DEFAULT_LIVE_MODEL;
+  String voice=audio.has("liveVoice")&&audio.opt("liveVoice") instanceof String vs&&(vs.isEmpty()||LIVE_VOICE_PATTERN.matcher(vs).matches())?vs:DEFAULT_LIVE_VOICE;
+  boolean proactive=audio.opt("liveProactive") instanceof Boolean pb?pb:true;
+  boolean clearSpeech=audio.opt("liveClearSpeech") instanceof Boolean cb?cb:true;
+  gemini.put("model",model).put("voice",voice).put("proactive",proactive).put("clearSpeech",clearSpeech)
+   .put("models",new JSONArray(LIVE_MODELS)).put("voices",new JSONArray(LIVE_VOICES));
   boolean configured=(GEMINI_LIVE_PROFILE.equals(profileId)?gemini:fal).getBoolean("configured");
   return new JSONObject().put("profileId",profileId).put("configured",configured).put("gemini",gemini);
+ }
+ private static synchronized void writeLive(JSONObject request)throws Exception {
+  JSONObject current;
+  try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
+  catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+  boolean changed=false;
+  if(request.has("model")) {
+   String normalized=request.getString("model").trim();
+   if(normalized.startsWith("models/"))normalized=normalized.substring("models/".length());
+   if(!LIVE_MODEL_PATTERN.matcher(normalized).matches())throw new AudioConfigFailure("INVALID_ARGUMENT","Select a valid Live model ID");
+   current.put("liveModel",normalized);changed=true;
+  }
+  if(request.has("voice")) {
+   String voice=request.getString("voice").trim();
+   if(!voice.isEmpty()&&!LIVE_VOICE_PATTERN.matcher(voice).matches())throw new AudioConfigFailure("INVALID_ARGUMENT","Select a valid Live voice name");
+   current.put("liveVoice",voice);changed=true;
+  }
+  if(request.has("proactive")) {
+   current.put("liveProactive",request.getBoolean("proactive"));changed=true;
+  }
+  if(request.has("clearSpeech")) {
+   current.put("liveClearSpeech",request.getBoolean("clearSpeech"));changed=true;
+  }
+  if(!changed)throw new AudioConfigFailure("INVALID_ARGUMENT","Specify at least one Live setting to update");
+  current.put("revision",current.getLong("revision")+1);
+  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
  private static synchronized void selectLiveProvider(String profileId)throws Exception {
   if(!LIVE_PROFILES.contains(profileId))
@@ -134,12 +185,49 @@ final class AudioConfigBridge {
   current.put("liveProfileId",profileId).put("revision",current.getLong("revision")+1);
   SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
  }
+ private static String resolveFishVoiceId(String raw)throws Exception {
+  String trimmed=raw==null?"":raw.trim();
+  if(trimmed.isEmpty())return DEFAULT_FISH_VOICE_ID;
+  for(String[] v:FISH_VOICES)if(v[0].equalsIgnoreCase(trimmed)||v[2].equals(trimmed))return v[2];
+  if(!FISH_VOICE_ID_PATTERN.matcher(trimmed).matches())
+   throw new AudioConfigFailure("INVALID_ARGUMENT","Select a valid Fish Audio voice ID");
+  return trimmed;
+ }
+ private static String fishVoiceLabel(String voiceId){
+  for(String[] v:FISH_VOICES)if(v[2].equals(voiceId))return v[1];
+  return voiceId;
+ }
+ private static JSONObject fishSettings(JSONObject audio)throws Exception {
+  JSONObject fish=new JSONObject(NativeBridge.byok.fishSettings().toString());
+  String model=audio.opt("fishModel") instanceof String ms&&FISH_MODEL_PATTERN.matcher(ms.trim()).matches()?ms.trim():DEFAULT_FISH_MODEL;
+  String voiceId=audio.opt("fishVoiceId") instanceof String vs&&FISH_VOICE_ID_PATTERN.matcher(vs.trim()).matches()?vs.trim():DEFAULT_FISH_VOICE_ID;
+  JSONArray voices=new JSONArray();
+  for(String[] v:FISH_VOICES)voices.put(new JSONObject().put("code",v[0]).put("label",v[1]).put("id",v[2]));
+  return fish.put("model",model).put("voiceId",voiceId).put("voiceLabel",fishVoiceLabel(voiceId)).put("voices",voices);
+ }
+ private static synchronized void writeFish(JSONObject request)throws Exception {
+  JSONObject current;
+  try {current=audioSettings();current.getLong("revision");current.getJSONObject("profiles");}
+  catch(Exception unreadable){throw new AudioConfigFailure("SETTINGS_UNREADABLE","Saved voice settings cannot be read; no configuration was changed");}
+  boolean changed=false;
+  if(request.has("model")) {
+   String model=request.getString("model").trim();
+   if(!FISH_MODEL_PATTERN.matcher(model).matches())throw new AudioConfigFailure("INVALID_ARGUMENT","Select a valid Fish Audio model ID");
+   current.put("fishModel",model);changed=true;
+  }
+  if(request.has("voiceId")) {
+   current.put("fishVoiceId",resolveFishVoiceId(request.getString("voiceId")));changed=true;
+  }
+  if(!changed)throw new AudioConfigFailure("INVALID_ARGUMENT","Specify at least one Fish Audio setting to update");
+  current.put("revision",current.getLong("revision")+1);
+  SystemAi.save(new File(SystemAi.ROOT,"audio-settings.json"),current);changed();
+ }
  private static JSONObject snapshot()throws Exception {
   JSONObject c=SystemAi.config(),reading=audioSettings();
   JSONObject fal=NativeBridge.byok.falSettings();
   return new JSONObject().put("enabled",c.optBoolean("enabled")).put("audioEnabled",c.optBoolean("audioEnabled",true))
    .put("textTranslationConfigured",true).put("systemRevision",c.optLong("revision")).put("audioRevision",reading.getLong("revision")).put("reading",reading.getJSONObject("profiles")).put("dictation",dictation(reading)).put("apps",consumers(c.getJSONObject("apps")))
-   .put("fal",fal).put("live",liveSettings(reading,fal));
+   .put("fal",fal).put("live",liveSettings(reading,fal)).put("fish",fishSettings(reading));
  }
  private static JSONObject settingsSnapshot(JSONObject fal)throws Exception {
   JSONObject config=SystemAi.config(),audio=audioSettings();
@@ -147,7 +235,7 @@ final class AudioConfigBridge {
   return new JSONObject().put("enabled",config.getBoolean("enabled")).put("audioEnabled",config.optBoolean("audioEnabled",true))
    .put("systemRevision",config.getLong("revision")).put("audioRevision",audio.getLong("revision"))
    .put("reading",audio.getJSONObject("profiles")).put("dictation",dictation(audio))
-   .put("fal",fal).put("live",liveSettings(audio,fal));
+   .put("fal",fal).put("live",liveSettings(audio,fal)).put("fish",fishSettings(audio));
  }
  static JSONObject settings(JSONObject request)throws Exception {
   String action=settingsAction(request);
@@ -157,7 +245,10 @@ final class AudioConfigBridge {
     case "read":break;
     case "saveFalKey","removeFalKey","selectFalModel":fal=NativeBridge.byok.falControl(request);break;
     case "saveLiveKey","removeLiveKey":NativeBridge.byok.liveControl(request);break;
+    case "saveFishKey","removeFishKey":NativeBridge.byok.fishControl(request);break;
+    case "configureFish":writeFish(request);break;
     case "selectLiveProvider":selectLiveProvider(request.getString("profileId"));break;
+    case "configureLive":writeLive(request);break;
     case "setAudioEnabled":SystemAi.control(new JSONObject().put("action","configure").put("patch",new JSONObject().put("audioEnabled",request.getBoolean("enabled"))));break;
     case "configureReading","resetReading":{
      JSONObject profile;
@@ -175,9 +266,35 @@ final class AudioConfigBridge {
  private static String settingsAction(JSONObject request)throws Exception {
   if(!"settings".equals(request.opt("op"))||!(request.opt("action") instanceof String))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
   String action=request.getString("action");
+  if("configureLive".equals(action)) {
+   Set<String> allowed=Set.of("op","action","model","voice","proactive","clearSpeech");
+   int optional=0;
+   for(Iterator<String> keys=request.keys();keys.hasNext();) {
+    String field=keys.next();
+    if(!allowed.contains(field))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
+    Object value=request.opt(field);
+    boolean valid=field.equals("proactive")||field.equals("clearSpeech")?value instanceof Boolean:value instanceof String;
+    if(!valid)throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameter type");
+    if(!field.equals("op")&&!field.equals("action"))optional++;
+   }
+   if(optional==0)throw new AudioConfigFailure("INVALID_ARGUMENT","Specify at least one Live setting to update");
+   return action;
+  }
+  if("configureFish".equals(action)) {
+   Set<String> allowed=Set.of("op","action","model","voiceId");
+   int optional=0;
+   for(Iterator<String> keys=request.keys();keys.hasNext();) {
+    String field=keys.next();
+    if(!allowed.contains(field))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameters");
+    if(!(request.opt(field) instanceof String))throw new AudioConfigFailure("INVALID_ARGUMENT","Invalid voice settings parameter type");
+    if(!field.equals("op")&&!field.equals("action"))optional++;
+   }
+   if(optional==0)throw new AudioConfigFailure("INVALID_ARGUMENT","Specify at least one Fish Audio setting to update");
+   return action;
+  }
   Set<String> fields=switch(action){
-   case "read","removeFalKey","removeLiveKey"->Set.of("op","action");
-   case "saveFalKey","saveLiveKey"->Set.of("op","action","key");
+   case "read","removeFalKey","removeLiveKey","removeFishKey"->Set.of("op","action");
+   case "saveFalKey","saveLiveKey","saveFishKey"->Set.of("op","action","key");
    case "selectFalModel"->Set.of("op","action","model");
    case "selectLiveProvider"->Set.of("op","action","profileId");
    case "setAudioEnabled"->Set.of("op","action","enabled");
@@ -229,7 +346,7 @@ final class AudioConfigBridge {
    case "settings"->"CONFIG_UNAVAILABLE";
    case "configureReading","resetReading"->"SETTINGS_NOT_SAVED";
    case "configureDictation","resetDictation"->"SETTINGS_NOT_SAVED";
-   case "falCredential","liveCredential"->"PROVIDER_NOT_CONFIGURED";
+   case "falCredential","liveCredential","fishCredential"->"PROVIDER_NOT_CONFIGURED";
    case "prepareTranslation","translate"->"TEXT_TRANSLATION_FAILED";
    default->"UNSUPPORTED_OPERATION";
   };
@@ -237,7 +354,7 @@ final class AudioConfigBridge {
  private static String failureMessage(String operation,String code){
   return switch(code){
    case "POLICY_REVOKED"->"Voice AI is paused";
-   case "PROVIDER_NOT_CONFIGURED"->operation.equals("liveCredential")?"Add or save your Gemini API key again in Taku Audio":"Add or save your fal Key again in Taku Audio";
+   case "PROVIDER_NOT_CONFIGURED"->operation.equals("liveCredential")?"Add or save your Gemini API key again in Taku Audio":operation.equals("fishCredential")?"Add or save your Fish Audio API key in Taku Audio":"Add or save your fal Key again in Taku Audio";
    case "SETTINGS_UNREADABLE"->"Saved voice settings cannot be read. Select them again in Taku Audio";
    case "SETTINGS_NOT_SAVED"->"Voice settings could not be saved";
    case "TEXT_TRANSLATION_FAILED"->"Text translation did not complete";
@@ -262,6 +379,7 @@ final class AudioConfigBridge {
       case "read"->snapshot();
       case "falCredential"->NativeBridge.byok.falCredential();
       case "liveCredential"->NativeBridge.byok.liveCredential();
+      case "fishCredential"->NativeBridge.byok.fishCredential();
       case "prepareTranslation"->AudioTextTranslation.prepare();
       case "translate"->AudioTextTranslation.translate(message);
       case "configureReading","resetReading"->configureReading(message);

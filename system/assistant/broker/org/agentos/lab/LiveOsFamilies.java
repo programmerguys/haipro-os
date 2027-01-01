@@ -53,10 +53,13 @@ final class LiveOsFamilies {
     }
 
     /** Prefix → class name in this package. */
-    static final Map<String, String> FAMILIES = Map.of(
-            "policy/", "LivePolicyActions", "shell/", "ShellLaneActions", "state/", "StateActions",
-            "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions", "fusion/", "FusionActions",
-            "liveui/", "LiveUiActions", "livedata/", "LiveDataActions", "livemorph/", "LiveMorphActions");
+    static final Map<String, String> FAMILIES = Map.ofEntries(
+            Map.entry("policy/", "LivePolicyActions"), Map.entry("shell/", "ShellLaneActions"),
+            Map.entry("state/", "StateActions"), Map.entry("hotpatch/", "HotPatchActions"),
+            Map.entry("evolve/", "EvolveActions"), Map.entry("fusion/", "FusionActions"),
+            Map.entry("liveui/", "LiveUiActions"), Map.entry("livedata/", "LiveDataActions"),
+            Map.entry("livemorph/", "LiveMorphActions"), Map.entry("glasses/", "GlassesActions"),
+            Map.entry("device/", "DeviceHubActions"));
 
     /**
      * Every Live-OS action, written once here (spec §1.6, §2.8, §4.3, §4.5; Fusion contract §3.1 for {@code fusion/*})
@@ -93,7 +96,12 @@ final class LiveOsFamilies {
             "fusion/entry/oneshot",
             "fusion/rules/get", "fusion/rules/set", "fusion/rules/recent", "fusion/apps/list",
             "fusion/wheel/recommend",
-            "fusion/fleet/status", "fusion/fleet/handoff");
+            "fusion/fleet/status", "fusion/fleet/handoff",
+            // Ray-Ban Meta glasses via Visor & self-describing cross-device capability bus
+            "glasses/status", "glasses/describe", "glasses/speak", "glasses/stop", "glasses/inject_live", "glasses/capture_frame",
+            "glasses/notify_call", "glasses/start_live_call", "glasses/dispatch", "glasses/alert/clear",
+            "glasses/context", "glasses/calls/add_frame", "glasses/calls/record", "glasses/calls/list", "glasses/calls/read",
+            "device/list", "device/describe", "device/invoke");
 
     private static File directory;
     /** Loaded families by prefix. */

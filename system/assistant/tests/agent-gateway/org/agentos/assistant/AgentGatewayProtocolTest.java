@@ -501,6 +501,18 @@ public final class AgentGatewayProtocolTest {
         for(Object limit:new Object[]{0,101,1.5,"2"})rejects(()->PanelProtocol.parse("panels/list",new JSONObject().put("limit",limit)));
         rejects(()->PanelProtocol.parse("panels/rename",new JSONObject().put("panelId",THREAD).put("requestId",KEY).put("expectedMetadataRevision",-1).put("title","name")));
         check(PanelProtocol.parse("panels/rename",new JSONObject().put("panelId",THREAD).put("requestId",KEY).put("expectedMetadataRevision",0).put("title","  "+"𐐀".repeat(120)+"  ")).getString("title").codePointCount(0,240)==120);
+        check(AgentGatewayProtocol.request("setAppPermissionScope",
+                new JSONObject().put("packageName", "com.macedonga.visor").put("scope", "taku.root").put("allowed", true).toString())
+                .getString("scope").equals("taku.root"));
+        check(AgentGatewayProtocol.request("setAppPermissionScope",
+                new JSONObject().put("packageName", "com.macedonga.visor").put("scope", "memory.read").put("allowed", false).toString())
+                .getString("scope").equals("memory.read"));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("setAppPermissionScope",
+                new JSONObject().put("packageName", "com.macedonga.visor").put("scope", "taku.root").put("allowed", true).put("extra", 1).toString()));
+        check(AgentGatewayProtocol.request("getWorkspaces",
+                new JSONObject().put("scope", "home").toString()).getString("scope").equals("home"));
+        rejectsWithCode("INVALID_WORKSPACE_SCOPE", () -> AgentGatewayProtocol.request("getWorkspaces",
+                new JSONObject().put("scope", "taku.root").toString()));
         primaryReplies();
         System.out.println("AgentGatewayProtocolTest: " + assertions + " assertions passed");
     }

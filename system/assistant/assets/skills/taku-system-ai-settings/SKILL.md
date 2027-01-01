@@ -133,7 +133,10 @@ content call --uri content://org.agentos.audio.open-access --method settings --a
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureDictation","scope":"assistant-entry","primaryProfileId":"zipformer","fallbackProfileId":null,"language":"system"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"resetDictation","scope":"assistant-entry"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"selectLiveProvider","profileId":"gemini-live"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureLive","model":"gemini-live-1","voice":"Zephyr","proactive":true,"clearSpeech":true}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveLiveKey","key":"GEMINI_API_KEY"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"saveFishKey","key":"FISH_API_KEY"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureFish","model":"s2-pro","voiceId":"NEIGHBOUR"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeLiveKey"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeFalKey"}'
 ```
@@ -147,8 +150,12 @@ Each `arg` is a JSON object with exactly the fields for its action.
 | `removeFalKey` | None. |
 | `selectFalModel` | `model`, a string ID from the latest returned `fal.models`. |
 | `selectLiveProvider` | `profileId`, either `fal-grok` or `gemini-live`. |
+| `configureLive` | At least one optional field: `model` (`[A-Za-z0-9._-]{1,64}`, leading `models/` stripped), `voice` (`""` or `[A-Za-z]{2,32}`), `proactive` (boolean), `clearSpeech` (boolean). |
 | `saveLiveKey` | `key`, one string containing a Google Gemini API key. |
 | `removeLiveKey` | None. Removes only the Gemini key. |
+| `saveFishKey` | `key`, one string containing a Fish Audio API key (trusted callers only). |
+| `removeFishKey` | None. Removes only the Fish Audio key (trusted callers only). |
+| `configureFish` | At least one optional field: `model` (default `s2-pro`, `[A-Za-z0-9._-]{1,64}`), `voiceId` (enum code like `NEIGHBOUR` or Fish `reference_id`, default `faccba1a8ac54016bcfc02761285e67f` 「温柔邻家」). |
 | `setAudioEnabled` | `enabled`, a JSON boolean. |
 | `configureReading` | `language`, `voiceId`, and `speed`. |
 | `resetReading` | `language`. |
@@ -175,12 +182,33 @@ characters, and commas. Reading or saving settings makes no provider validation
 call and does not require a model catalog refresh. Key replacement
 and removal retain the selected model. Model selection requires a readable fal key.
 
-`live.profileId` is the selected Live Talk provider. The default is `fal-grok`
-(Grok Voice via fal). The other profile is `gemini-live` (Google Gemini Live).
-`live.gemini` reports `configured`, `masked`, and `error` for the separate Gemini
-key. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
+`live.profileId` is the selected Live Talk provider. The default is `gemini-live` (Google Gemini Live). The other profile is `fal-grok` (Grok Voice via fal).
+`live.gemini` reports `configured`, `masked`, `error`, `model` (default `gemini-live-1`), `voice` (default `Zephyr`), `proactive` (default `true`), `clearSpeech` (default `true`), `models`, and `voices`. `masked` is null without a readable key. `error` is null or `KEY_UNREADABLE`.
 `live.configured` reports whether the selected provider has a saved, readable key.
 The Audio Engine checks provider authorization and applies voice policy at session open.
+
+### External wearable Live Engine (`live/external-*`, `TAKU_LIVE_IO_V1`)
+
+External wearable adapters (such as Visor in `HAIPRO_OS` mode) attach to the unified Gemini Live engine inside `org.agentos.audio` without touching phone microphone/speaker/AEC or holding the Gemini API key. All `live/external-*` methods require a trusted caller (UID 0 / 1000 / 2000 or platform signature) or the `taku.root` scope in App Permission Center.
+
+| Method | Arguments | Result |
+| --- | --- | --- |
+| `live/external-status` | `{}` (non-audited probe) | `{available, enabled, audioEnabled, configured, model, voice, proactive, clearSpeech, active, ...}` (never returns keys). |
+| `live/external-open` | `{"source"?,"userReply"?,"extraContext"?,"archive"? (default true),"consumeAlert"? (default true),"model"?,"voice"?,"proactive"?,"clearSpeech"?}` | Fetches `glasses/context`, starts a foreground media-playback Live session, and returns `{protocol:"TAKU_LIVE_IO_V1", sessionId, port, token, provider, model, voice, proactive, clearSpeech, alertAttached}`. |
+| `live/external-inject` | `{"text","sessionId"?}` | Injects text into the active external Live session; returns `{injected, sessionId\|reason}`. |
+| `live/external-close` | `{"sessionId"?}` | Closes the session cleanly (archiving keyframes + Single Chat summary bubble if `archive:true` and ≥1 turn occurred); returns `{closed}`. |
+
+Loopback TCP protocol `TAKU_LIVE_IO_V1` binds `127.0.0.1:<port>` for one peer using framing `[1B type][4B BE length][payload]`. Client sends `0x01 AUTH` (64-char hex token), `0x10 PCM_UP` (16 kHz mono PCM16LE), `0x11 JPEG_FRAME` (`1B source [1=camera,2=screen]` + JPEG ≤ 256 KB), `0x12 CONTROL_JSON` (`inject_text`, `mute`, `end`). Engine sends `0x02 AUTH_OK` (JSON metadata), `0x20 PCM_DOWN` (`4B BE turnSeq` + 24 kHz mono PCM16LE), `0x21 TURN_END` (`4B BE turnSeq`), `0x22 INTERRUPT` (`4B BE turnSeq`), `0x23 EVENT_JSON` (`ready`, `input`, `output`, `tool`, `speech`, `error`, `closed`).
+
+### Fish Audio streaming TTS (`tts/external-*`, `/tts-stream/<token>`)
+
+The settings snapshot includes a `fish` object (`configured`, `masked`, `error`, `model`, `voiceId`, `voiceLabel`, `voices`), defaulting to `model: "s2-pro"` and `voiceId: "faccba1a8ac54016bcfc02761285e67f"` (`NEIGHBOUR`, 「温柔邻家」). The Fish Audio key stays inside the root credential store (`fish-audio.json`) and is never returned to external apps. Wearable adapters (such as Visor) consume 24 kHz mono PCM16LE over `ContentProvider.openFile` (trusted callers or `taku.root` scope):
+
+| Method / URI | Arguments | Result |
+| --- | --- | --- |
+| `tts/external-status` | `{}` (non-audited probe) | `{available, enabled, audioEnabled, configured, model, voiceId, voiceLabel}`. |
+| `tts/external-stream` | `{"text" (1–4096 chars),"voice"?|"voiceId"?,"model"?}` | Opens `POST https://api.fish.audio/v1/tts` (`format: "pcm"`, `sample_rate: 24000`, `latency: "low"`), waits for the first PCM chunk (8 s TTFB watchdog), and returns `{provider:"fish-audio", model, voiceId, sampleRate:24000, channels:1, encoding:"pcm_16le", streamUri}`. Errors: `PROVIDER_NOT_CONFIGURED`, `POLICY_REVOKED`, `TTS_HTTP_<code>`, `TTS_EMPTY`, `TTS_FAILED`. |
+| `openFile` `streamUri` (`"r"`) | One-time `content://org.agentos.audio.open-access/tts-stream/<token>` (same caller UID, 15 s TTL) | Returns a reliable read pipe of 16-bit-aligned 24 kHz mono PCM. Closing the pipe immediately cancels the upstream Fish request. |
 
 You can select either provider before saving its key. The selection applies to
 the next Live Talk open, including reconnect. Live Talk has no automatic provider

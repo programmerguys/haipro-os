@@ -146,6 +146,7 @@ final class HaiproControl {
     /** Called once by TaskBroker after the event bus. A failure leaves these calls unavailable, not the broker. */
     static synchronized void install(File directory) {
         if (shared != null) return;
+        tasksDir = new File(directory.getAbsoluteFile().getParentFile(), "tasks");
         try {
             WorkItemStore items = new WorkItemStore(new HaiproStateFile(directory, "workitems", WorkItemStore.VERSION), System::currentTimeMillis);
             ConnectRelayTransport connect = new ConnectRelayTransport(new File(directory, "connect"), RemoteNodeBridge.HTTP, System::currentTimeMillis);
@@ -218,6 +219,10 @@ final class HaiproControl {
         // Live-OS families (policy/*, shell/*, state/*, hotpatch/*, evolve/*): each one is optional and isolated.
         try { LiveOsFamilies.install(directory); }
         catch (RuntimeException | LinkageError unavailable) { System.err.println("HaiPro Live-OS unavailable: " + unavailable); }
+        try { GlassesActions.attachContextSource(shared::buildGlassesStartupContext); }
+        catch (RuntimeException | LinkageError unavailable) { System.err.println("HaiPro glasses context hook unavailable: " + unavailable); }
+        try { GlassesActions.attachDispatchHandler(shared::dispatchFromGlasses); }
+        catch (RuntimeException | LinkageError unavailable) { System.err.println("HaiPro glasses dispatch hook unavailable: " + unavailable); }
     }
 
     static void pollShared() {
@@ -487,10 +492,126 @@ final class HaiproControl {
         router.delivery = pulses.delivery;
         router.replies = pulses.replies;
         pulses.triggers = router;
+        java.util.function.Consumer<JSONObject> botReportSink = report -> {
+            AmbientEventHub hub = ambient;
+            if (hub != null) {
+                try { hub.deliverBotReport(report); }
+                catch (Exception failed) { System.err.println("HaiPro bot report delivery: " + failed.getMessage()); }
+            }
+        };
+        pulses.reportSink = botReportSink;
+        router.reportSink = botReportSink;
         botTriggers = router;
         projectPulses = pulses;
         AmbientEventHub hub = ambient;
         if (hub != null) hub.botTriggers = this::forwardToBots;
+    }
+
+    private static final java.util.concurrent.ExecutorService GLASSES_CALLBACKS =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "taku-glasses-callbacks");
+                t.setDaemon(true);
+                return t;
+            });
+
+    // Keep provider timeouts, retry delays and legacy speech off the Bot/pulse callback thread.
+    private static final ScheduledExecutorService GLASSES_DELIVERIES = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "taku-glasses-deliveries");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final long[] GLASSES_RETRY_SECONDS = {1, 4, 15};
+    // Accessed only on GLASSES_CALLBACKS. A queued running notification can see the same done marker.
+    private static final Set<String> recentGlassesTasks = new java.util.LinkedHashSet<>();
+    static volatile File tasksDir;
+
+    /** Watch new terminal notifications only. Visor owns durable replay, including when disconnected. */
+    static void onTaskFinished(String taskId) {
+        File parent = tasksDir;
+        if (parent == null || taskId == null || !taskId.matches("[A-Za-z0-9_-]{1,128}")) return;
+        GLASSES_CALLBACKS.execute(() -> {
+            try {
+                File dir = new File(parent, taskId);
+                File doneFile = new File(dir, "done");
+                if (!doneFile.isFile()) return;
+                String outcome = new String(java.nio.file.Files.readAllBytes(doneFile.toPath()), java.nio.charset.StandardCharsets.UTF_8).trim();
+                HaiproControl ctrl = shared;
+                if (ctrl != null) {
+                    BotEventTriggerRouter router = ctrl.botTriggers;
+                    if (router != null) router.tickQuietly();
+                    SupervisorPulseScheduler pulses = ctrl.projectPulses;
+                    if (pulses != null) pulses.tickIfDue();
+                }
+                if (!"completed".equals(outcome) || recentGlassesTasks.contains(taskId)) return;
+                File reqFile = new File(dir, "request.json");
+                File resFile = new File(dir, "result.txt");
+                if (!reqFile.isFile() || !resFile.isFile()) return;
+                JSONObject req = new JSONObject(new String(java.nio.file.Files.readAllBytes(reqFile.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+                String prompt = req.optString("prompt");
+                if (!prompt.startsWith("[Ray-Ban Meta 眼镜派单") || !taskId.equals(req.optString("id", taskId))) return;
+                String spoken = cleanForSpeech(new String(java.nio.file.Files.readAllBytes(resFile.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+                if (spoken.isEmpty()) return;
+                recentGlassesTasks.add(taskId);
+                if (recentGlassesTasks.size() > 256) recentGlassesTasks.remove(recentGlassesTasks.iterator().next());
+                GLASSES_DELIVERIES.execute(() -> deliverGlassesResult(taskId, spoken, 0));
+            } catch (Exception failed) {
+                System.err.println("HaiPro task callback: " + failed.getClass().getSimpleName());
+            }
+        });
+    }
+
+    private static void deliverGlassesResult(String taskId, String spoken, int attempt) {
+        try {
+            JSONObject receipt = GlassesActions.caller.call("glasses/task_result",
+                    new JSONObject().put("taskId", taskId).put("text", spoken), 10L);
+            if (receipt != null && Boolean.TRUE.equals(receipt.opt("accepted"))) return;
+        } catch (Exception failure) {
+            // A lost reply can mean Visor already persisted this ID. Never speak a second copy on timeout.
+            if ("UNSUPPORTED_METHOD".equals(failure.getMessage())) {
+                try { speakOnLegacyVisor(spoken); }
+                catch (Exception ignored) { System.err.println("HaiPro legacy glasses playback unavailable"); }
+                return;
+            }
+        }
+        if (attempt < GLASSES_RETRY_SECONDS.length) {
+            GLASSES_DELIVERIES.schedule(() -> deliverGlassesResult(taskId, spoken, attempt + 1),
+                    GLASSES_RETRY_SECONDS[attempt], TimeUnit.SECONDS);
+        } else {
+            System.err.println("HaiPro glasses result delivery unconfirmed");
+        }
+    }
+
+    private static void speakOnLegacyVisor(String spoken) throws Exception {
+        JSONObject st = GlassesActions.statusQuietly();
+        if (!st.optBoolean("connected")) return;
+        if (!"OFF".equals(st.optString("liveAiPhase", "OFF"))) {
+            GlassesActions.callQuietly("glasses/inject_live",
+                    new JSONObject().put("text", "[Taku 后台任务已完成] " + spoken).put("triggerResponse", true), 10L);
+        } else if (Boolean.TRUE.equals(st.opt("worn")) && st.optBoolean("a2dpReady")) {
+            GlassesActions.callQuietly("glasses/speak", new JSONObject()
+                    .put("text", spoken).put("requireWorn", true).put("requireA2dp", true)
+                    .put("livePolicy", "inject").put("collisionPolicy", "wait"), 120L);
+        }
+    }
+
+    /** Pure Markdown/formatting cleanup for spoken output (never semantic keyword filtering). */
+    static String cleanForSpeech(String raw) {
+        if (raw == null) return "";
+        String s = raw.replaceAll("(?s)```.*?```", " ")
+                .replaceAll("(?m)^#{1,6}\\s+", "")
+                .replaceAll("(?m)^\\s*[-*+]\\s+", "")
+                .replaceAll("\\*\\*([^*]+)\\*\\*", "$1")
+                .replaceAll("`([^`]+)`", "$1")
+                .replaceAll("\\[btn!?\\:([^\\]]+)]\\([^)]+\\)", "")
+                .replaceAll("\\[([^\\]]+)]\\(https?://[^)]+\\)", "$1")
+                .replaceAll("\\s+", " ")
+                .trim();
+        // content call passes one JSON argument to exec. Leave ample space even for escaped text.
+        if (s.length() <= 4096) return s;
+        String more = "……完整结果请在手机查看。";
+        int end = 4096 - more.length();
+        if (Character.isHighSurrogate(s.charAt(end - 1))) end--;
+        return s.substring(0, end) + more;
     }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
@@ -498,6 +619,256 @@ final class HaiproControl {
         HaiproControl value = shared;
         ScreenHubManager hub = value == null ? null : value.screens;
         if (hub != null && driver != null) hub.local = driver;
+    }
+
+    /** Publishes completed glasses call summary bubbles into Single Chat; called by TaskBroker. */
+    static void attachGlassesBubblePublisher(GlassesCallStore.BubblePublisher publisher) {
+        GlassesActions.attachBubblePublisher(publisher);
+    }
+
+    /** Bounded recent Live AI call summaries for HarnessContext / T3EngineManager. */
+    static JSONObject recentGlassesCallsShared() {
+        return GlassesActions.recentCallsContextQuietly();
+    }
+
+    /**
+     * Bounded Personal Agent context for Live AI startup (`glasses/context`):
+     * Single Chat recent turns (excluding `glasses-call-*` summary bubbles), open workItems,
+     * and recent ambient perception events.
+     */
+    JSONObject buildGlassesStartupContext(int maxTurns, int maxWorkItems, int maxEvents) throws Exception {
+        String mainThreadId = "";
+        if (ambient != null) {
+            try {
+                String reported = ambient.store.mainThread();
+                if (reported != null && !reported.isEmpty()) mainThreadId = reported;
+                else mainThreadId = ambient.store.config().optString("targetThreadId", "");
+            } catch (Exception ignored) {}
+        }
+        JSONArray recentTurns = new JSONArray();
+        if (maxTurns > 0 && sessions != null && !mainThreadId.isEmpty()) {
+            try {
+                JSONObject read = sessions.control("sessions/read", new JSONObject()
+                        .put("scope", "local")
+                        .put("sessionId", mainThreadId)
+                        .put("limit", Math.min(50, maxTurns + 8))
+                        .put("maxCharsPerMessage", 320));
+                JSONArray msgs = read.optJSONArray("messages");
+                if (msgs != null) {
+                    List<JSONObject> kept = new java.util.ArrayList<>();
+                    for (int i = msgs.length() - 1; i >= 0 && kept.size() < maxTurns; i--) {
+                        JSONObject m = msgs.optJSONObject(i);
+                        if (m == null) continue;
+                        String turnId = m.optString("turnId", "");
+                        String text = m.optString("text", "").trim();
+                        if (turnId.startsWith(GlassesCallStore.CALL_TURN_PREFIX)
+                                || text.startsWith(GlassesCallStore.BUBBLE_HEADER_PREFIX)) continue;
+                        if (text.isEmpty()) continue;
+                        kept.add(new JSONObject()
+                                .put("role", m.optString("role", "assistant"))
+                                .put("text", text)
+                                .put("at", m.optLong("at", 0L)));
+                    }
+                    for (int i = kept.size() - 1; i >= 0; i--) recentTurns.put(kept.get(i));
+                }
+            } catch (Exception ignored) {}
+        }
+        JSONArray openItems = new JSONArray();
+        if (maxWorkItems > 0 && items != null) {
+            try {
+                JSONArray all = items.list("");
+                for (int i = 0; i < all.length() && openItems.length() < maxWorkItems; i++) {
+                    JSONObject item = all.optJSONObject(i);
+                    if (item == null || WorkItemStore.DONE.equals(item.optString("status"))) continue;
+                    openItems.put(new JSONObject()
+                            .put("id", item.optString("id"))
+                            .put("title", item.optString("title"))
+                            .put("status", item.optString("status"))
+                            .put("nextStep", item.optString("nextStep"))
+                            .put("priority", item.optInt("priority")));
+                }
+            } catch (Exception ignored) {}
+        }
+        JSONArray recentEvents = new JSONArray();
+        if (maxEvents > 0 && ambient != null) {
+            try {
+                JSONArray events = ambient.store.recent(maxEvents, "", "", 0L);
+                for (int i = 0; i < events.length() && recentEvents.length() < maxEvents; i++) {
+                    JSONObject e = events.optJSONObject(i);
+                    if (e == null) continue;
+                    JSONObject dec = e.optJSONObject("decision");
+                    if (dec != null && "muted".equals(dec.optString("action"))) continue;
+                    recentEvents.put(new JSONObject()
+                            .put("source", e.optString("source"))
+                            .put("sender", e.optString("sender"))
+                            .put("title", e.optString("title"))
+                            .put("summary", e.optString("summary"))
+                            .put("priority", e.optString("priority"))
+                            .put("at", e.optLong("timestamp", e.optLong("receivedAt", 0L))));
+                }
+            } catch (Exception ignored) {}
+        }
+        String soul = "";
+        JSONArray factLines = new JSONArray();
+        if (assets != null) {
+            try {
+                String rawSoul = assets.getSoul(new JSONObject()).optString("soul", "").trim();
+                if (!rawSoul.isEmpty()) soul = rawSoul.length() > 1000 ? rawSoul.substring(0, 1000) : rawSoul;
+            } catch (Exception ignored) {}
+            try {
+                JSONArray activeFacts = assets.activeFacts(Set.of());
+                for (int i = 0; i < activeFacts.length() && factLines.length() < 20; i++) {
+                    JSONObject f = activeFacts.optJSONObject(i);
+                    if (f == null) continue;
+                    String val = f.opt("value") == null || JSONObject.NULL.equals(f.opt("value")) ? "" : String.valueOf(f.opt("value")).trim();
+                    if (val.isEmpty()) continue;
+                    String domain = f.optString("domain", "").trim();
+                    String key = f.optString("key", "").trim();
+                    String prefix = domain.isEmpty() ? key : (key.isEmpty() ? domain : domain + "/" + key);
+                    String line = prefix.isEmpty() ? val : prefix + ": " + val;
+                    factLines.put(line.length() > 200 ? line.substring(0, 200) : line);
+                }
+            } catch (Exception ignored) {}
+        }
+        JSONArray activeProjects = new JSONArray();
+        ProjectSupervisorStore projStore = this.projects;
+        if (projStore != null) {
+            try {
+                JSONArray listed = projStore.list();
+                for (int i = 0; i < listed.length() && activeProjects.length() < 12; i++) {
+                    JSONObject p = listed.optJSONObject(i);
+                    if (p == null || p.optBoolean("archived")) continue;
+                    String id = p.optString("id", "").trim();
+                    String conv = p.optString("conversationId", "").trim();
+                    if (id.isEmpty() || conv.isEmpty()) continue;
+                    activeProjects.put(new JSONObject()
+                            .put("id", id)
+                            .put("name", p.optString("name", id))
+                            .put("conversationId", conv)
+                            .put("running", p.optInt("runningTaskCount", 0))
+                            .put("summary", p.optString("latestSummary", "")));
+                }
+            } catch (Exception ignored) {}
+        }
+        return new JSONObject()
+                .put("mainThreadId", mainThreadId)
+                .put("soul", soul)
+                .put("facts", factLines)
+                .put("projects", activeProjects)
+                .put("recentTurns", recentTurns)
+                .put("workItems", openItems)
+                .put("recentEvents", recentEvents);
+    }
+
+    /**
+     * Immediate non-blocking task handoff invoked by unified Live Engine (`org.agentos.audio`)
+     * via `glasses/dispatch`. Returns an authoritative receipt without waiting for the LLM turn.
+     */
+    JSONObject dispatchFromGlasses(JSONObject spec) throws Exception {
+        String tool = spec.optString("tool", "dispatch_task").trim();
+        if (!Set.of("taku_agent", "dispatch_task", "dispatch_project", "delegate_to_mac").contains(tool)) {
+            return new JSONObject().put("state", "notSent").put("code", "UNKNOWN_TOOL").put("message", "Unsupported dispatch tool.");
+        }
+        String text = spec.optString("text", "").trim();
+        if (text.isEmpty() || text.length() > 12_000) {
+            return new JSONObject().put("state", "notSent").put("code", "INVALID_TEXT").put("message", "Task text must be 1 to 12000 characters.");
+        }
+        if (sessions == null) {
+            return new JSONObject().put("state", "notSent").put("code", "SESSIONS_UNAVAILABLE").put("message", "Session dispatcher is unavailable.");
+        }
+        String mainThreadId = "";
+        if (ambient != null) {
+            try {
+                String reported = ambient.store.mainThread();
+                if (reported != null && !reported.isEmpty()) mainThreadId = reported;
+                else mainThreadId = ambient.store.config().optString("targetThreadId", "");
+            } catch (Exception ignored) {}
+        }
+        String targetThreadId = mainThreadId;
+        String label = "Personal Agent";
+        if ("dispatch_project".equals(tool)) {
+            String ref = spec.optString("project", "").trim();
+            JSONObject matched = resolveProjectForDispatch(ref);
+            if (matched == null) {
+                return new JSONObject().put("state", "notSent").put("code", "PROJECT_NOT_FOUND")
+                        .put("message", "Project not found. Tell the user plainly.");
+            }
+            targetThreadId = matched.getString("conversationId");
+            label = "project " + matched.optString("name", ref);
+        } else if ("delegate_to_mac".equals(tool)) {
+            label = "your Mac (through Personal Agent)";
+        }
+        if (targetThreadId == null || targetThreadId.isEmpty()) {
+            return new JSONObject().put("state", "notSent").put("code", "SINGLE_CHAT_UNAVAILABLE")
+                    .put("message", "Single Chat is unavailable right now.");
+        }
+        String title = spec.optString("title", "").trim();
+        String action = spec.optString("action", "").trim();
+        String message;
+        if ("delegate_to_mac".equals(tool)) {
+            StringBuilder sb = new StringBuilder("[Ray-Ban Meta 眼镜派单 · Mac]\nDelegate this job to my Mac with your delegate tools");
+            String node = spec.optString("node", "").trim();
+            String cwd = spec.optString("cwd", "").trim();
+            if (!node.isEmpty()) sb.append(" (machine: ").append(node).append(')');
+            if (!cwd.isEmpty()) sb.append(" in ").append(cwd);
+            sb.append(", then report the outcome here.\n\n").append(text);
+            message = sb.toString();
+        } else if ("dispatch_project".equals(tool)) {
+            message = "[Ray-Ban Meta 眼镜派单 · 项目]\n" + text;
+        } else if ("taku_agent".equals(tool) && ("correct".equals(action) || "cancel".equals(action))) {
+            message = "[Ray-Ban Meta 眼镜派单 · Live](动作: " + action + ")\n" + text;
+        } else if (!title.isEmpty()) {
+            message = "[Ray-Ban Meta 眼镜派单 · " + title + "]\n" + text;
+        } else {
+            message = "[Ray-Ban Meta 眼镜派单 · Live]\n" + text;
+        }
+        String framePath = spec.optString("framePath", "").trim();
+        if (!framePath.isEmpty() && (framePath.startsWith("/data/local/agentos/")
+                || framePath.startsWith("/data/user/0/org.agentos.audio/")
+                || framePath.startsWith("/data/data/org.agentos.audio/"))) {
+            message += "\n\n[Attached keyframe path]: " + framePath;
+        }
+        try {
+            JSONObject sent = sessions.sendDirect(targetThreadId, message, false);
+            return new JSONObject()
+                    .put("state", "queued")
+                    .put("taskId", sent.optString("taskId", ""))
+                    .put("threadId", targetThreadId)
+                    .put("busy", sent.optBoolean("busy", false))
+                    .put("label", label)
+                    .put("message", "Handed off to " + label + ". It runs in the background and reports back in chat.");
+        } catch (Exception failure) {
+            String code = failure.getMessage() == null ? "DISPATCH_FAILED" : failure.getMessage();
+            return new JSONObject()
+                    .put("state", "notSent")
+                    .put("code", code)
+                    .put("label", label)
+                    .put("message", label + " did not receive this task (" + code + "). Tell the user plainly.");
+        }
+    }
+
+    private JSONObject resolveProjectForDispatch(String reference) {
+        if (reference == null || reference.isEmpty() || projects == null) return null;
+        try {
+            JSONArray listed = projects.list();
+            List<JSONObject> active = new java.util.ArrayList<>();
+            for (int i = 0; i < listed.length(); i++) {
+                JSONObject p = listed.optJSONObject(i);
+                if (p == null || p.optBoolean("archived")) continue;
+                String conv = p.optString("conversationId", "").trim();
+                if (!conv.isEmpty()) active.add(p);
+            }
+            for (JSONObject p : active) if (reference.equals(p.optString("id"))) return p;
+            List<JSONObject> exact = new java.util.ArrayList<>();
+            for (JSONObject p : active) if (reference.equalsIgnoreCase(p.optString("name", ""))) exact.add(p);
+            if (exact.size() == 1) return exact.get(0);
+            String lower = reference.toLowerCase(java.util.Locale.ROOT);
+            List<JSONObject> prefix = new java.util.ArrayList<>();
+            for (JSONObject p : active) if (p.optString("name", "").toLowerCase(java.util.Locale.ROOT).startsWith(lower)) prefix.add(p);
+            return prefix.size() == 1 ? prefix.get(0) : null;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     /**

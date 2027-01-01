@@ -93,7 +93,8 @@ final class AgyAcpChat {
 
     /** Phone tools that only read: run again after a broker restart is harmless. Everything else may change something. */
     static final Set<String> READ_ONLY_PHONE_TOOLS = Set.of("apps", "device_info", "memory_get", "memory_search", "notebook_lists",
-            "notebook_query", "notebook_recall", "notebook_read_video", "observe_background", "read_web_address", "screen_status");
+            "notebook_query", "notebook_recall", "notebook_read_video", "observe_background", "read_web_address", "screen_status",
+            "glasses_status", "glasses_speak", "glasses_notify_call", "glasses_calls_list", "glasses_calls_read", "device_list", "device_describe");
 
     /** The phone tools agy sessions call: the same schema and executor path as Codex's dynamic tools. */
     static final AgyMcpServer.Backend PHONE_TOOLS = new AgyMcpServer.Backend() {
@@ -939,6 +940,6 @@ final class AgyAcpChat {
     private static void end(File directory, JSONObject request, String status, String message) throws Exception {
         TaskBroker.state(directory, request, status, message);
         CodexAppServer.writePanelCompletion(directory, request, status);
-        TaskBroker.write(new File(directory, "done"), status);
+        TaskBroker.finish(directory, status);
     }
 }

@@ -8,6 +8,7 @@ import java.nio.file.*;
 
 final class ByokProviders {
     private static final String GEMINI_FILE = "gemini-live.json";
+    private static final String FISH_FILE = "fish-audio.json";
     private final File directory;
     private final boolean notifyAudio;
     ByokProviders() { this(new File("/data/local/agentos/ai/credentials"), true); }
@@ -97,6 +98,41 @@ final class ByokProviders {
                 .put("error", unreadable ? "KEY_UNREADABLE" : JSONObject.NULL);
     }
 
+    synchronized void fishControl(JSONObject request) throws Exception {
+        switch (request.getString("action")) {
+            case "saveFishKey": {
+                String key;
+                try { key = validate(request.getString("key")); }
+                catch (IOException invalid) { throw new AudioConfigFailure("INVALID_ARGUMENT", "Enter one complete Fish Audio API key"); }
+                store(FISH_FILE, new JSONObject().put("key", key));
+                break;
+            }
+            case "removeFishKey":
+                if (!Files.deleteIfExists(new File(directory, FISH_FILE).toPath())) return;
+                break;
+            default: throw new AudioConfigFailure("UNSUPPORTED_OPERATION", "Unknown Fish Audio settings operation");
+        }
+        if (notifyAudio) AudioConfigBridge.credentialsChanged();
+    }
+
+    private String savedFishKey() throws Exception {
+        File file = new File(directory, FISH_FILE);
+        if (!file.exists()) return null;
+        Object value = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)).get("key");
+        if (!(value instanceof String)) throw new IOException("Invalid Fish Audio API key format");
+        return validate((String)value);
+    }
+
+    JSONObject fishSettings() throws JSONException {
+        String key = null;
+        boolean unreadable = false;
+        try { key = savedFishKey(); }
+        catch (Exception error) { unreadable = true; }
+        return new JSONObject().put("configured", key != null)
+                .put("masked", key == null ? JSONObject.NULL : masked(key))
+                .put("error", unreadable ? "KEY_UNREADABLE" : JSONObject.NULL);
+    }
+
     private static boolean isFalModel(String model) {
         return model.equals("kotoba") || model.equals("grok") || model.equals("whisper");
     }
@@ -165,6 +201,16 @@ final class ByokProviders {
         try { key = savedGeminiKey(); }
         catch (Exception unreadable) { key = null; }
         if (key == null) throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Add or save your Gemini API key again in Taku Audio");
+        return new JSONObject().put("key", key);
+    }
+
+    /** Only the UID-verified Audio Engine socket may read the Fish Audio API key. */
+    JSONObject fishCredential() throws Exception {
+        requireVoiceEnabled();
+        String key;
+        try { key = savedFishKey(); }
+        catch (Exception unreadable) { key = null; }
+        if (key == null) throw new AudioConfigFailure("PROVIDER_NOT_CONFIGURED", "Add or save your Fish Audio API key in Taku Audio");
         return new JSONObject().put("key", key);
     }
 

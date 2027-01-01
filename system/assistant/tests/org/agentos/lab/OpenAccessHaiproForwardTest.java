@@ -65,7 +65,9 @@ public final class OpenAccessHaiproForwardTest {
     private static void liveFamiliesAnswerTrustedCallersOnly() {
         for (String m : new String[]{"liveui/status", "liveui/apply", "liveui/write", "liveui/undo", "liveui/checkout",
                 "liveui/tag", "liveui/export", "liveui/history", "evolve/undo", "hotpatch/status",
-                "policy/put", "shell/cut", "fusion/status", "engine/set", "foo/bar"}) {
+                "policy/put", "shell/cut", "fusion/status", "engine/set", "foo/bar",
+                "glasses/status", "glasses/describe", "glasses/speak", "glasses/stop", "glasses/inject_live", "glasses/capture_frame",
+                "glasses/notify_call", "glasses/start_live_call", "glasses/dispatch", "glasses/alert/clear"}) {
             check(AgentOpenAccessPolicy.trustedCallerOnly(m), "trusted callers only: " + m);
             check("taku.root".equals(AgentOpenAccessPolicy.requiredScope(m)), "needs root scope: " + m);
             // The on-device Agent (root/system/shell) and trusted platform components pass.
@@ -83,7 +85,9 @@ public final class OpenAccessHaiproForwardTest {
 
     private static void reviewedFamiliesKeepTheirGrants() {
         for (String m : new String[]{"workitems/list", "ota/apply", "remote/dispatch", "sessions/read", "files/read",
-                "assets/soul/get", "screen/click", "github/status"}) {
+                "assets/soul/get", "screen/click", "github/status",
+                "glasses/context", "glasses/calls/add_frame", "glasses/calls/record",
+                "glasses/calls/list", "glasses/calls/read"}) {
             check(!AgentOpenAccessPolicy.trustedCallerOnly(m), "owner-grantable as before: " + m);
             check("taku.root".equals(AgentOpenAccessPolicy.requiredScope(m)), "root scope as before: " + m);
             check(AgentOpenAccessPolicy.denial(m, ROOT_GRANT, false) == null, "granted app still reaches " + m);

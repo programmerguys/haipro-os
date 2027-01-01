@@ -267,7 +267,7 @@ final class T3EngineChat {
         boolean[] opened = {false};
         T3EngineBackend.Outcome outcome;
         try {
-            outcome = engine.runTurn(thread, turnId, sent, history, new T3EngineBackend.Listener() {
+            outcome = engine.runTurn(thread, turnId, sent, history, ProactiveEvents.contextShared(request), glassesContextQuietly(), HaiproControl.recentGlassesCallsShared(), new T3EngineBackend.Listener() {
                 @Override public void reply(String delta, String full, boolean replace) throws Exception {
                     if (!opened[0]) {
                         opened[0] = true;
@@ -322,9 +322,23 @@ final class T3EngineChat {
         AgentViews.event(new JSONObject().put("method", method).put("params", params));
     }
 
+    private static JSONObject glassesContextQuietly() {
+        JSONObject g = GlassesActions.statusQuietly();
+        if (!g.optBoolean("connected")) return null;
+        try {
+            return new JSONObject()
+                    .put("connected", true)
+                    .put("worn", g.opt("worn"))
+                    .put("liveAiPhase", g.optString("liveAiPhase", "OFF"))
+                    .put("a2dpReady", g.optBoolean("a2dpReady"))
+                    .put("batteryPercent", g.opt("batteryPercent"))
+                    .put("proactiveState", g.optString("proactiveState", "IDLE"));
+        } catch (Exception ignored) { return null; }
+    }
+
     private static void end(File directory, JSONObject request, String status, String message) throws Exception {
         TaskBroker.state(directory, request, status, message);
         CodexAppServer.writePanelCompletion(directory, request, status);
-        TaskBroker.write(new File(directory, "done"), status);
+        TaskBroker.finish(directory, status);
     }
 }

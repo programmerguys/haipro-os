@@ -32,6 +32,10 @@ EXPECTED_TOOLS = {
     "haipro_daily_front", "haipro_inkboard_list", "haipro_pulse_get", "haipro_pulse_set", "haipro_goals_list",
     "haipro_sessions_list", "haipro_sessions_read", "haipro_sessions_send", "haipro_delegate_start", "haipro_delegate_status",
     "haipro_engine_status", "haipro_ota_status",
+    "haipro_glasses_status", "haipro_glasses_speak", "haipro_glasses_capture_frame",
+    "haipro_glasses_calls_list", "haipro_glasses_calls_read",
+    "haipro_device_list", "haipro_device_describe", "haipro_device_invoke",
+    "haipro_ambient_config", "haipro_ambient_recent", "haipro_projects_list", "haipro_invoke",
 }
 
 

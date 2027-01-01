@@ -57,6 +57,8 @@ final class SupervisorPulseScheduler {
     volatile Replies replies;
     /** The Bots' event triggers ({@link BotEventTriggerRouter}): each scan also collects their answers and flushes what waited. */
     volatile BotEventTriggerRouter triggers;
+    /** Optional callback fired when a Bot pulse returns a non-{@code no_reply} report. */
+    volatile java.util.function.Consumer<JSONObject> reportSink;
     private long lastScan = Long.MIN_VALUE;
 
     SupervisorPulseScheduler(ProjectSupervisorStore store, ZoneId zone) {
@@ -171,7 +173,30 @@ final class SupervisorPulseScheduler {
         }
         store.editPulseState(id, s -> outcome(s, "reported", now).remove("pending"));
         store.recordResult(id, reply);
+        emitReport(id, marker, reply);
         return new JSONObject().put("action", "reported");
+    }
+
+    private void emitReport(String id, String marker, String reply) {
+        java.util.function.Consumer<JSONObject> sink = reportSink;
+        if (sink == null) return;
+        try {
+            JSONObject row = store.get(id);
+            String name = row == null ? id : row.optString("name", id);
+            JSONObject report = new JSONObject()
+                    .put("source", "bot_report")
+                    .put("category", "bot_pulse")
+                    .put("sender", name)
+                    .put("channel", id)
+                    .put("title", name + " 有新进展")
+                    .put("summary", reply)
+                    .put("priority", "high")
+                    .put("dedupeKey", "bot:" + id + ":" + marker)
+                    .put("metadata", new JSONObject().put("projectId", id).put("fromProjectId", id));
+            sink.accept(report);
+        } catch (Exception failed) {
+            System.err.println("HaiPro bot pulse report sink: " + failed.getMessage());
+        }
     }
 
     private static JSONObject outcome(JSONObject state, String outcome, long now) throws Exception {

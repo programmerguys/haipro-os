@@ -86,19 +86,23 @@ public final class LiveOsFamiliesTest {
     }
 
     static void contract() {
-        check(LiveOsFamilies.FAMILIES.equals(Map.of("policy/", "LivePolicyActions", "shell/", "ShellLaneActions",
-                "state/", "StateActions", "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions",
-                "fusion/", "FusionActions", "liveui/", "LiveUiActions", "livedata/", "LiveDataActions", "livemorph/", "LiveMorphActions")),
-                "the nine families (Fusion FM-0 added fusion/, on-device self-evolve liveui/, the live data bus livedata/, Proactive triggers livemorph/)");
+        check(LiveOsFamilies.FAMILIES.equals(Map.ofEntries(
+                Map.entry("policy/", "LivePolicyActions"), Map.entry("shell/", "ShellLaneActions"),
+                Map.entry("state/", "StateActions"), Map.entry("hotpatch/", "HotPatchActions"),
+                Map.entry("evolve/", "EvolveActions"), Map.entry("fusion/", "FusionActions"),
+                Map.entry("liveui/", "LiveUiActions"), Map.entry("livedata/", "LiveDataActions"),
+                Map.entry("livemorph/", "LiveMorphActions"), Map.entry("glasses/", "GlassesActions"),
+                Map.entry("device/", "DeviceHubActions"))),
+                "the eleven families (9 Live-OS + glasses/ + device/)");
         for (String action : LiveOsFamilies.ACTIONS) {
             check(LiveOsFamilies.prefixOf(action) != null, "every Live-OS action has a family: " + action);
             check(LiveOsFamilies.owns(action), "owned: " + action);
-            check(action.matches("[a-z]+(/[a-z]+)+"), "flat action grammar: " + action);
+            check(action.matches("[a-z]+(/[a-z_]+)+"), "flat action grammar: " + action);
         }
         for (String prefix : List.of("policy/", "shell/", "hotpatch/", "evolve/", "fusion/", "liveui/", "livedata/", "livemorph/"))
             check(LiveOsFamilies.ACTIONS.stream().anyMatch(a -> a.startsWith(prefix)), "family has actions: " + prefix);
         check(LiveOsFamilies.ACTIONS.stream().noneMatch(a -> a.startsWith("state/")), "state/* has no broker actions yet");
-        check(LiveOsFamilies.ACTIONS.size() == 29 + 35 + 12 + 5 + 4, "29 actions from spec §1.6, §2.8, §4.3, §4.5, 35 from the Fusion contract §3.1, 12 liveui/*, 5 livedata/* and 4 livemorph/*: "
+        check(LiveOsFamilies.ACTIONS.size() == 29 + 35 + 12 + 5 + 4 + 18, "29 Live-OS + 35 Fusion + 12 liveui/* + 5 livedata/* + 4 livemorph/* + 15 glasses/* + 3 device/*: "
                 + LiveOsFamilies.ACTIONS.size());
         check(LiveOsFamilies.ACTIONS.containsAll(Set.of("policy/put", "policy/revert", "shell/cut", "hotpatch/apply",
                 "hotpatch/kit/install", "hotpatch/module/get", "evolve/undo", "evolve/clean")), "the write entries");
@@ -121,11 +125,14 @@ public final class LiveOsFamiliesTest {
         rejects(IllegalStateException.class, "LIVE_FAMILY_UNAVAILABLE", () -> control.control(new JSONObject().put("action", "policy/list")));
         rejects(IllegalArgumentException.class, "HAIPRO_ACTION_INVALID", () -> LiveOsFamilies.dispatch("workitems/list", new JSONObject(), null));
 
-        // Installed with no family class in the jar (this test compiles none of them).
+        // Installed with no dynamically-loaded Live-OS family class in the jar (HaiproControl pulls in GlassesActions directly).
         LiveOsFamilies.install(tempDir());
-        check(LiveOsFamilies.installed().isEmpty(), "no family loaded");
-        for (String action : LiveOsFamilies.ACTIONS)
+        check(!LiveOsFamilies.installed().contains("policy/") && !LiveOsFamilies.installed().contains("hotpatch/")
+                && !LiveOsFamilies.installed().contains("fusion/"), "no dynamic Live-OS family loaded");
+        for (String action : LiveOsFamilies.ACTIONS) {
+            if (action.startsWith("glasses/") || action.startsWith("device/")) continue;
             rejects(IllegalStateException.class, "LIVE_FAMILY_UNAVAILABLE", () -> control.control(new JSONObject().put("action", action)));
+        }
         // invoke reaches an uninstalled family through the union and gets the same code, not INVOKE_CAPABILITY_UNKNOWN.
         rejects(IllegalStateException.class, "LIVE_FAMILY_UNAVAILABLE", () -> control.control(new JSONObject().put("action", "invoke")
                 .put("v", 1).put("capability", "policy.list")));
@@ -155,7 +162,7 @@ public final class LiveOsFamiliesTest {
         };
         File dir = tempDir();
         LiveOsFamilies.install(dir);
-        check(LiveOsFamilies.installed().equals(Set.of("policy/")), "only policy/ loaded");
+        check(LiveOsFamilies.installed().contains("policy/"), "policy/ loaded");
         check(FakePolicy.built.get() == 1, "built once at install (boot-time work can start there)");
 
         HaiproControl control = control();
@@ -198,7 +205,8 @@ public final class LiveOsFamiliesTest {
             }
         };
         LiveOsFamilies.install(tempDir()); // FlakyHotPatch fails its first start here
-        check(LiveOsFamilies.installed().isEmpty(), "nothing loaded: flaky failed, wrong shapes refused");
+        check(!LiveOsFamilies.installed().contains("hotpatch/") && !LiveOsFamilies.installed().contains("evolve/")
+                && !LiveOsFamilies.installed().contains("shell/"), "nothing dynamic loaded: flaky failed, wrong shapes refused");
         int afterInstall = lookups.get();
         HaiproControl control = control();
         check(control.control(new JSONObject().put("action", "hotpatch/status")).getInt("attempts") == 2, "constructor failure retried on next use");

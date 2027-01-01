@@ -38,7 +38,10 @@ public final class AgentOpenAccessPolicy {
     private static final Set<String> GRANTABLE_HAIPRO_FAMILIES = Set.of(
             "workitems", "heartbeat", "remote", "delegate", "assets", "brief", "daily", "ota", "ambient", "inkboard",
             "pulse", "goals", "projects", "artifacts", "github", "sessions", "screen");
-    private static final Set<String> GRANTABLE_HAIPRO_METHODS = Set.of("files/read");
+    private static final Set<String> GRANTABLE_HAIPRO_METHODS = Set.of(
+            "files/read",
+            "glasses/context", "glasses/calls/add_frame", "glasses/calls/record",
+            "glasses/calls/list", "glasses/calls/read");
     /**
      * Broker actions no open-access caller may reach, Agent included. {@code rollback/raise} lifts an anti-downgrade
      * floor for good (no action lowers it), so one wrong index would lock a component out of every older build;
@@ -51,7 +54,7 @@ public final class AgentOpenAccessPolicy {
      */
     public static final Set<String> SOURCE_WRITES = Set.of("liveui/write", "hotpatch/apply", "evolve/commit", "policy/put");
     /** {@code family/action[/sub…]}: lower-case segments, the same shape the broker's action names have. */
-    private static final Pattern ACTION = Pattern.compile("[a-z][a-z0-9-]{0,39}(/[a-z][a-z0-9-]{0,39}){1,4}");
+    private static final Pattern ACTION = Pattern.compile("[a-z][a-z0-9_-]{0,39}(/[a-z][a-z0-9_-]{0,39}){1,4}");
 
     private AgentOpenAccessPolicy() {}
 
@@ -113,6 +116,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("github/")
                 // HaiPro: durable artifact deliverables and controlled read-only file previews.
                 || method.startsWith("artifacts/") || method.equals("files/read")
+                // HaiPro: Ray-Ban Meta glasses context, call archives and control (control actions remain trustedCallerOnly).
+                || method.startsWith("glasses/")
                 // HaiPro: runtime engine switch (agy vs local T3 Engine).
                 || method.startsWith("engine/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)

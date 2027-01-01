@@ -64,7 +64,7 @@ final class AmbientEventStore {
     /** dedupeKey -> the record it merged into (same object as in {@link #recent}, or a detached copy once evicted). */
     private final LinkedHashMap<String, JSONObject> dedupe = new LinkedHashMap<>();
     private final Deque<Long> wakes = new ArrayDeque<>();
-    private final Map<String, Long> lastWakeByChannel = new HashMap<>();
+    private final Map<String, Long> lastWakeByChannel = new LinkedHashMap<>(64, 0.75f, true);
 
     AmbientEventStore(ProactiveEventBus.Persistence persistence, LongSupplier clock) throws Exception {
         this.persistence = persistence;
@@ -360,7 +360,7 @@ final class AmbientEventStore {
     synchronized void woke(String channelKey, long now) {
         wakes.addLast(now);
         lastWakeByChannel.put(channelKey, now);
-        if (lastWakeByChannel.size() > MAX_DEDUPE) lastWakeByChannel.clear();
+        while (lastWakeByChannel.size() > MAX_DEDUPE) lastWakeByChannel.remove(lastWakeByChannel.keySet().iterator().next());
     }
 
     /** Test and diagnostics helper: the remembered records, oldest first. */

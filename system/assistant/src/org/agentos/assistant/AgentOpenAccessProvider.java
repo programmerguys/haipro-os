@@ -34,6 +34,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
     private static final Set<String> SYSTEM_AI = Set.of("readSystemAi", "manageSystemAi", "setSystemAi",
             "bindSystemAiModel", "restoreSystemAi");
     private static final Set<String> TURN_CONTROL = Set.of("interrupt", "cancelQueued");
+    /** Live Engine inside org.agentos.audio exchanges glasses context/dispatch/archive with the broker. */
+    private static final Set<String> AUDIO_ENGINE_LIVE_METHODS = Set.of(
+            "glasses/context", "glasses/dispatch", "glasses/calls/add_frame", "glasses/calls/record");
     private static final int INLINE_BYTES = 256 * 1024, MAX_RESULT_BYTES = 8 * 1024 * 1024, TOTAL_BYTES = 16 * 1024 * 1024;
     private final LinkedHashMap<String, Payload> payloads = new LinkedHashMap<>();
     private final ScheduledExecutorService expiry = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -76,6 +79,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
                 return out;
             }
+        } else if (AUDIO_ENGINE_LIVE_METHODS.contains(method) && isPlatformSignedAudioEngine(ctx, caller)) {
+            // Platform-signed Taku Audio hosts unified Gemini Live on behalf of glasses and phone.
         } else {
             JSONObject[] verdict = new JSONObject[1];
             // Families that rewrite the running system (liveui/*, evolve/*, …) answer only the on-device Agent and
@@ -145,7 +150,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
             }
             int maxArg = method.equals("artifacts/publish") || method.equals("artifacts/mark")
-                    ? 2_600_000 : AgentOpenAccessPolicy.SOURCE_WRITES.contains(method) ? 600_000 : AgentGatewayProtocol.MAX_REQUEST;
+                    ? 2_600_000
+                    : (AgentOpenAccessPolicy.SOURCE_WRITES.contains(method)
+                        || method.equals("glasses/calls/add_frame")
+                        || method.equals("glasses/calls/record"))
+                        ? 600_000 : AgentGatewayProtocol.MAX_REQUEST;
             if (arg != null && arg.length() > maxArg) throw new IOException("INVALID_ARGUMENT");
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
@@ -338,5 +347,16 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         java.util.List<String> fields = java.util.Arrays.asList(allowed);
         java.util.Iterator<String> keys = input.keys();
         while (keys.hasNext()) if (!fields.contains(keys.next())) throw new IOException("UNSUPPORTED_PARAMETER");
+    }
+
+    private static boolean isPlatformSignedAudioEngine(Context context, int uid) {
+        try {
+            android.content.pm.PackageManager pm = context.getPackageManager();
+            String[] pkgs = pm.getPackagesForUid(uid);
+            return pkgs != null && pkgs.length == 1 && "org.agentos.audio".equals(pkgs[0])
+                    && AppPermissionCatalog.isPlatformSigned(pm, "org.agentos.audio");
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 }

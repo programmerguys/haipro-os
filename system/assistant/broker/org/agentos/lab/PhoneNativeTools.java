@@ -160,6 +160,40 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(PhoneSurf.definition());
+  tools.put(tool("glasses_status","Read live Ray-Ban Meta glasses state via Visor (connected, worn, hinge, battery, Live AI phase, audio routes).",new JSONObject()));
+  tools.put(tool("glasses_speak","Speak text directly to the wearer's Ray-Ban Meta glasses over Bluetooth A2DP, or inject non-disruptively into an active Live AI session. Never leaks to phone speaker when requireWorn/requireA2dp are true. Decide semantically whether an update is worth saying aloud.",
+    new JSONObject()
+      .put("text",new JSONObject().put("type","string").put("description","Concise natural spoken text to say aloud (or inject into Live AI)."))
+      .put("voice",new JSONObject().put("type","string").put("description","Optional TTS voice override."))
+      .put("requireWorn",new JSONObject().put("type","boolean").put("description","Require glasses to be worn (default true)."))
+      .put("requireA2dp",new JSONObject().put("type","boolean").put("description","Require glasses A2DP route (default true)."))
+      .put("livePolicy",new JSONObject().put("type","string").put("enum",new JSONArray().put("inject").put("wait").put("reject")))
+      .put("collisionPolicy",new JSONObject().put("type","string").put("enum",new JSONArray().put("wait").put("reject")))
+      .put("followUp",new JSONObject().put("type","boolean").put("description","Open optional HFP follow-up listening window after playback (default false).")),
+    "text"));
+  tools.put(tool("glasses_notify_call","Announce an important update on the wearer's Ray-Ban Meta glasses, store full eventContext for the upcoming conversation, listen briefly for confirmation, and automatically escalate to a context-rich Live AI call if confirmed (or keep context pending for a temple press).",
+    new JSONObject()
+      .put("announcement",new JSONObject().put("type","string").put("description","One short natural spoken sentence telling the wearer what happened and asking if they want to talk details now."))
+      .put("eventContext",new JSONObject().put("type","string").put("description","Full structured context about the event so Live AI can immediately discuss details when connected."))
+      .put("topic",new JSONObject().put("type","string").put("description","Optional short topic title (<=120 chars)."))
+      .put("ttlSec",new JSONObject().put("type","integer").put("minimum",15).put("maximum",300))
+      .put("followUp",new JSONObject().put("type","boolean").put("description","Listen briefly for verbal confirmation after speaking (default true)."))
+      .put("followUpMaxMs",new JSONObject().put("type","integer").put("minimum",3000).put("maximum",15000)),
+    "announcement","eventContext"));
+  tools.put(tool("glasses_capture_frame","Capture the latest JPEG frame from an active Ray-Ban Meta Live AI or Live view stream.",new JSONObject()));
+  tools.put(tool("glasses_calls_list","List recent Ray-Ban Meta Live AI call summaries, timestamps, durations, key-frame IDs, and transcript paths.",
+    new JSONObject().put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",50)),new String[0]));
+  tools.put(tool("glasses_calls_read","Read a past Ray-Ban Meta Live AI call transcript and metadata by callId, or pass frameId to view a saved key-frame JPEG image.",
+    new JSONObject()
+      .put("callId",string(80))
+      .put("frameId",string(64))
+      .put("includeTranscript",new JSONObject().put("type","boolean")),
+    "callId"));
+  tools.put(tool("device_list","List all reachable local and HaiPro Connect devices (glasses, phone background screen, Macs, TV) and their online status.",new JSONObject()));
+  tools.put(tool("device_describe","Inspect the dynamic self-describing JSON Schema capabilities of a device target (e.g. local:glasses, local:phone_bg, remote:mac-mini).",
+    new JSONObject().put("target",string(128)),"target"));
+  tools.put(tool("device_invoke","Invoke a capability advertised by any local or HaiPro Connect device target.",
+    new JSONObject().put("target",string(128)).put("capability",string(128)).put("payload",new JSONObject().put("type","object")),"target","capability"));
   appendFusionTools(tools);
   return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
  }
@@ -327,6 +361,33 @@ final class PhoneNativeTools {
    catch(IllegalArgumentException|IllegalStateException|SecurityException|IOException refused){return failure(refused.getMessage()==null?"EVENT_REQUEST_REJECTED":refused.getMessage());}
   }
   if(name.equals("audio"))return text(AudioBridge.control(new JSONObject(args.toString()).put("threadId",p.getString("threadId"))).toString());
+  if(name.equals("glasses_status"))return text(LiveOsFamilies.dispatch("glasses/status",new JSONObject(),p.optString("threadId")).toString());
+  if(name.equals("glasses_speak"))return text(LiveOsFamilies.dispatch("glasses/speak",args,p.optString("threadId")).toString());
+  if(name.equals("glasses_notify_call"))return text(LiveOsFamilies.dispatch("glasses/notify_call",args,p.optString("threadId")).toString());
+  if(name.equals("glasses_capture_frame")){
+   JSONObject shot=LiveOsFamilies.dispatch("glasses/capture_frame",new JSONObject(),p.optString("threadId"));
+   String mime=shot.optString("mime","image/jpeg");
+   String b64=shot.optString("data","");
+   if(!b64.isEmpty())return image(new JSONObject().put("mime",mime).put("bytes",shot.optInt("bytes")),mime,Base64.getDecoder().decode(b64));
+   return text(shot.toString());
+  }
+  if(name.equals("glasses_calls_list"))return text(LiveOsFamilies.dispatch("glasses/calls/list",args,p.optString("threadId")).toString());
+  if(name.equals("glasses_calls_read")){
+   JSONObject res=LiveOsFamilies.dispatch("glasses/calls/read",args,p.optString("threadId"));
+   if(args.has("frameId")&&!args.isNull("frameId")){
+    String mime=res.optString("mime","image/jpeg");
+    String b64=res.optString("data","");
+    if(!b64.isEmpty()){
+     JSONObject meta=new JSONObject(res.toString());
+     meta.remove("data");
+     return image(meta,mime,Base64.getDecoder().decode(b64));
+    }
+   }
+   return text(res.toString());
+  }
+  if(name.equals("device_list"))return text(LiveOsFamilies.dispatch("device/list",new JSONObject(),p.optString("threadId")).toString());
+  if(name.equals("device_describe"))return text(LiveOsFamilies.dispatch("device/describe",args,p.optString("threadId")).toString());
+  if(name.equals("device_invoke"))return text(LiveOsFamilies.dispatch("device/invoke",args,p.optString("threadId")).toString());
   if(name.equals("prepare_foreground_draft")){
    if (booking != null) throw new IOException("BOOKING_UNSAFE_INPUT");
    PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();

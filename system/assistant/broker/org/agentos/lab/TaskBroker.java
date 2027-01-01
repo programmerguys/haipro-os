@@ -276,6 +276,7 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
+        BroadcastNotifier.SHARED.addTaskListener(HaiproControl::onTaskFinished);
         // T3-owned conversations (engine switch `t3`): their chat side, asked first by the routing points.
         T3EngineManager.chat = T3EngineChat.HOOK;
         // Switch at t3: bring the local T3 server up in the background (never delays the broker or touches agy).
@@ -286,6 +287,8 @@ public final class TaskBroker {
         HaiproControl.controlSessions(new BrokerSessionActuator());
         // `screen/*` target local:bg: the existing background screen, behind its own user-takeover gate.
         HaiproControl.attachLocalScreen(new ScreenHubLocalDriver());
+        // Completed glasses Live AI call summaries appear directly in Single Chat without waking a turn.
+        HaiproControl.attachGlassesBubblePublisher(TaskBroker::publishGlassesCallBubble);
         // agy turns the previous broker left running on a detached child are re-attached (their tasks stay
         // running); every other agy process it left behind holds its dead MCP grants and is ended.
         AgyAcpChat.reattachOrReap();
@@ -541,5 +544,76 @@ public final class TaskBroker {
         r.put("displayId",id);
         CodexAppServer.run(dir, r);
         notifyUser(r.getString("id"));
+    }
+
+    /**
+     * Emits a visible Markdown call-summary bubble directly into Single Chat (or [threadId]) via
+     * {@link AgentViews} without starting an unsolicited LLM turn. Idempotent by turn ID.
+     */
+    static boolean publishGlassesCallBubble(String threadId, String callId, String markdown,
+                                            long startedAtMs, long endedAtMs) {
+        if (threadId == null || threadId.isEmpty() || markdown == null || markdown.isEmpty()) return false;
+        try {
+            if (T3EngineManager.ownedByT3(threadId)) {
+                T3EngineChat.view(threadId);
+            } else {
+                try { AgyAcpChat.ensureView(threadId); }
+                catch (Exception ignored) { /* Codex or preloaded view: snapshot check below */ }
+            }
+            JSONObject snap = AgentViews.snapshot(threadId);
+            if (snap == null) return false;
+            String turnId = GlassesCallStore.CALL_TURN_PREFIX + callId;
+            JSONArray turns = snap.optJSONArray("turns");
+            if (turns != null) {
+                for (int i = 0; i < turns.length(); i++) {
+                    JSONObject t = turns.optJSONObject(i);
+                    if (t != null && turnId.equals(t.optString("id"))) return true;
+                }
+            }
+            String itemId = turnId + "-summary";
+            long startedSec = startedAtMs > 0L ? startedAtMs / 1000L : System.currentTimeMillis() / 1000L;
+            AgentViews.event(new JSONObject()
+                    .put("method", "turn/started")
+                    .put("params", new JSONObject()
+                            .put("threadId", threadId)
+                            .put("turn", new JSONObject()
+                                    .put("id", turnId)
+                                    .put("status", "inProgress")
+                                    .put("startedAt", startedSec)
+                                    .put("items", new JSONArray()))));
+            AgentViews.event(new JSONObject()
+                    .put("method", "item/started")
+                    .put("params", new JSONObject()
+                            .put("threadId", threadId)
+                            .put("turnId", turnId)
+                            .put("item", new JSONObject()
+                                    .put("id", itemId)
+                                    .put("type", "agentMessage")
+                                    .put("text", "")
+                                    .put("phase", "final_answer"))));
+            AgentViews.event(new JSONObject()
+                    .put("method", "item/completed")
+                    .put("params", new JSONObject()
+                            .put("threadId", threadId)
+                            .put("turnId", turnId)
+                            .put("item", new JSONObject()
+                                    .put("id", itemId)
+                                    .put("type", "agentMessage")
+                                    .put("text", markdown)
+                                    .put("phase", "final_answer"))));
+            AgentViews.event(new JSONObject()
+                    .put("method", "turn/completed")
+                    .put("params", new JSONObject()
+                            .put("threadId", threadId)
+                            .put("turn", new JSONObject()
+                                    .put("id", turnId)
+                                    .put("status", "completed")
+                                    .put("items", new JSONArray()))));
+            try { AgentViews.index(); } catch (Exception ignored) {}
+            return true;
+        } catch (Exception failure) {
+            System.err.println("HaiPro glasses bubble publish error: " + failure.getMessage());
+            return false;
+        }
     }
 }
