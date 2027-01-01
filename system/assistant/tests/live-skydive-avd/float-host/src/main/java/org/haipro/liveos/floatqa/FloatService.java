@@ -34,6 +34,7 @@ import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowManager.LayoutParams;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.Toast;
@@ -61,6 +62,12 @@ public final class FloatService extends Service {
     private static final int TYPE = LayoutParams.TYPE_APPLICATION_OVERLAY;
     private static final int FLAGS = LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL |
             LayoutParams.FLAG_HARDWARE_ACCELERATED | LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+    private static final int FLAGS_FOCUSED = LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH |
+            LayoutParams.FLAG_HARDWARE_ACCELERATED | LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+    private boolean panelInputFocused;
+    private String pendingUpdateStatusJson;
+    private int pendingUpdateStatusSlot = -1;
+    private int pendingUpdateStatusTurn;
     private final Handler main = new Handler(Looper.getMainLooper());
     private FloatApp app;
     private Context display;
@@ -296,6 +303,13 @@ public final class FloatService extends Service {
             if (items.length() < 1 || items.length() > 4) throw new JSONException("COUNT");
             widgetMeta.clear();
             autoOpenFirst = false;
+            pendingHtml = null;
+            pendingHtmlSlot = -1;
+            pendingHtmlTurn = 0;
+            pendingHtmlSha = "";
+            pendingUpdateStatusJson = null;
+            pendingUpdateStatusSlot = -1;
+            pendingUpdateStatusTurn = 0;
             java.util.Arrays.fill(slotImagesJson, null);
             java.util.Arrays.fill(slotImagesTurn, 0);
             for (int i = 0; i < items.length(); i++) {
@@ -556,8 +570,8 @@ public final class FloatService extends Service {
         final long htmlRev = revision;
         if (root == null) createPanel(true);
         if (htmlCard != null) {
-            htmlCard.destroy();
             root.removeView(htmlCard);
+            htmlCard.destroy();
             htmlCard = null;
         }
         boolean initialPinned = index >= 0 && index < widgetMeta.size() &&
@@ -592,11 +606,15 @@ public final class FloatService extends Service {
                         ? widgetMeta.get(index).optString("id", "") : "";
                 return unpin(htmlRev, cardId);
             }
+            @Override public void onInputFocusChanged(boolean focused) {
+                if (!active(htmlRev)) return;
+                setPanelInputFocused(focused);
+            }
             @Override public void onClose() { dismiss(); }
         });
         root.addView(htmlCard, new FrameLayout.LayoutParams(-1, -1));
         panel.alpha = 1;
-        panel.flags = FLAGS;
+        panel.flags = activePanelFlags();
         windows.updateViewLayout(root, panel);
         if (pendingHtml != null && pendingHtmlSlot == index) {
             String html = pendingHtml;
@@ -610,6 +628,54 @@ public final class FloatService extends Service {
                     slotImagesJson[index] != null && slotImagesTurn[index] == turn) {
                 htmlCard.patchSlotImages(slotImagesJson[index], turn);
             }
+        }
+        if (pendingUpdateStatusJson != null && pendingUpdateStatusSlot == index) {
+            String status = pendingUpdateStatusJson;
+            int statusTurn = pendingUpdateStatusTurn;
+            pendingUpdateStatusJson = null;
+            pendingUpdateStatusSlot = -1;
+            if (statusTurn > htmlTurn) {
+                htmlCard.applyUpdateStatus(statusTurn, status);
+            }
+        }
+    }
+
+    private int activePanelFlags() {
+        return panelInputFocused ? FLAGS_FOCUSED : FLAGS;
+    }
+
+    private void setPanelInputFocused(boolean focused) {
+        if (stopped || root == null || panel == null || !root.isAttachedToWindow()) {
+            panelInputFocused = false;
+            return;
+        }
+        if (panelInputFocused == focused) {
+            if (focused && htmlCard != null) htmlCard.focusForIme();
+            return;
+        }
+        panelInputFocused = focused;
+        panel.flags = activePanelFlags();
+        panel.softInputMode = focused
+                ? (LayoutParams.SOFT_INPUT_ADJUST_PAN | LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+                : (LayoutParams.SOFT_INPUT_ADJUST_NOTHING | LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+        try {
+            windows.updateViewLayout(root, panel);
+        } catch (RuntimeException ignored) {}
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        if (focused) {
+            if (htmlCard != null) {
+                root.post(() -> {
+                    if (!stopped && panelInputFocused && htmlCard != null) {
+                        htmlCard.focusForIme();
+                        if (imm != null) imm.showSoftInput(htmlCard.getWebView(), InputMethodManager.SHOW_IMPLICIT);
+                    }
+                });
+            }
+        } else {
+            if (imm != null && root.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(root.getWindowToken(), 0);
+            }
+            if (htmlCard != null) htmlCard.clearInputFocus();
         }
     }
 
@@ -634,7 +700,7 @@ public final class FloatService extends Service {
             panel.height = target;
             if (expanded && (!multiple || selection >= 0)) {
                 panel.alpha = 1;
-                panel.flags = FLAGS;
+                panel.flags = activePanelFlags();
             }
             windows.updateViewLayout(root, panel);
         }
@@ -677,6 +743,10 @@ public final class FloatService extends Service {
                 return;
             }
             expires = SystemClock.elapsedRealtime() + SESSION_MS;
+            if (pendingUpdateStatusSlot == slot && pendingUpdateStatusTurn <= turn) {
+                pendingUpdateStatusJson = null;
+                pendingUpdateStatusSlot = -1;
+            }
             if (htmlCard != null && htmlSlot == slot) {
                 htmlTurn = turn;
                 htmlSha = sha;
@@ -690,6 +760,22 @@ public final class FloatService extends Service {
                 pendingHtmlSlot = slot;
                 pendingHtmlTurn = turn;
                 pendingHtmlSha = sha;
+            }
+        });
+    }
+
+    void fastUpdateStatus(FastLane lane, int slot, int turn, String statusJson) {
+        if (statusJson == null || statusJson.isEmpty()) return;
+        main.post(() -> {
+            if (stopped || lane != fast) return;
+            expires = SystemClock.elapsedRealtime() + SESSION_MS;
+            if (htmlCard != null && htmlSlot == slot) {
+                htmlCard.applyUpdateStatus(turn, statusJson);
+            } else {
+                if (pendingHtml != null && pendingHtmlSlot == slot && turn <= pendingHtmlTurn) return;
+                pendingUpdateStatusJson = statusJson;
+                pendingUpdateStatusSlot = slot;
+                pendingUpdateStatusTurn = turn;
             }
         });
     }
@@ -1285,6 +1371,10 @@ public final class FloatService extends Service {
         }
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             int kind = event.getActionMasked();
+            if (kind == MotionEvent.ACTION_OUTSIDE) {
+                if (panelInputFocused) setPanelInputFocused(false);
+                return false;
+            }
             if (kind == MotionEvent.ACTION_DOWN || kind == MotionEvent.ACTION_UP || kind == MotionEvent.ACTION_CANCEL) {
                 String point = "{" + clock() + ",\"x\":" + event.getRawX() + ",\"y\":" + event.getRawY() + "}";
                 if (kind == MotionEvent.ACTION_DOWN) down = point;
@@ -1309,6 +1399,7 @@ public final class FloatService extends Service {
 
     private void shutdown(String reason) {
         if (stopped) return;
+        if (panelInputFocused) setPanelInputFocused(false);
         stopped = true;
         if (fast != null) fast.close();
         app.current = null;

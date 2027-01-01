@@ -579,7 +579,67 @@ object OnDeviceWidgetProtocol {
         return json to out.toByteArray()
     }
 
-    /** Decodes a `-2`, `-3`, or `-4` binary frame for verification in JVM unit tests. */
+    /**
+     * Encodes a `-5` live update transition / streaming status frame pushed to `LiveFloat`
+     * while an active widget card is regenerating in the background.
+     */
+    fun encodeUpdateStatusFrame(
+        slot: Int,
+        turn: Int,
+        state: String,
+        message: String,
+        chars: Int = 0,
+        previewHtml: String? = null,
+    ): ByteArray {
+        require(slot in 0..3) { "Invalid slot index: $slot" }
+        require(turn in 1..1_000_000) { "Invalid turn: $turn" }
+        val obj = JSONObject()
+            .put("state", state)
+            .put("message", message.take(120))
+            .put("chars", chars.coerceAtLeast(0))
+        if (!previewHtml.isNullOrBlank()) {
+            obj.put("previewHtml", previewHtml)
+        }
+        val jsonBytes = obj.toString().toByteArray(StandardCharsets.UTF_8)
+        val out = ByteArrayOutputStream(16 + jsonBytes.size)
+        DataOutputStream(out).use { dos ->
+            dos.writeInt(-5)
+            dos.writeInt(slot)
+            dos.writeInt(turn)
+            dos.writeInt(jsonBytes.size)
+            dos.write(jsonBytes)
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Extracts a safe, script-free progressive HTML snapshot from a partial SSE stream so the card
+     * can start streaming visual layout before the final `<script>` finishes arriving.
+     */
+    fun buildStreamingPreviewHtml(partialRaw: String): String? {
+        val cleaned = extractAndStripHtmlIcon(partialRaw).second
+        val lower = cleaned.lowercase()
+        val bodyIdx = lower.indexOf("<body")
+        if (bodyIdx < 0) return null
+        val bodyCloseBracket = cleaned.indexOf('>', bodyIdx)
+        if (bodyCloseBracket < 0 || bodyCloseBracket + 1 >= cleaned.length) return null
+        val styleEnd = lower.indexOf("</style>")
+        if (lower.contains("<style") && styleEnd < 0) return null
+        val headPart = cleaned.substring(0, bodyCloseBracket + 1)
+        var bodySlice = cleaned.substring(bodyCloseBracket + 1)
+        // Strip any partial or complete <script> block so incomplete JS never throws during streaming preview.
+        val scriptIdx = bodySlice.lowercase().indexOf("<script")
+        if (scriptIdx >= 0) bodySlice = bodySlice.substring(0, scriptIdx)
+        // Trim any incomplete trailing HTML tag (e.g., "<div cl...").
+        val lastLt = bodySlice.lastIndexOf('<')
+        val lastGt = bodySlice.lastIndexOf('>')
+        if (lastLt > lastGt) bodySlice = bodySlice.substring(0, lastLt)
+        if (bodySlice.trim().length < 40) return null
+        if (EXTERNAL_SCRIPT_RE.containsMatchIn(headPart) || EXTERNAL_LINK_RE.containsMatchIn(headPart)) return null
+        return "$headPart$bodySlice</body></html>"
+    }
+
+    /** Decodes a `-2`, `-3`, `-4`, or `-5` binary frame for verification in JVM unit tests. */
     fun decodeFrame(frame: ByteArray): DecodedFastFrame {
         val buf = ByteBuffer.wrap(frame)
         val kind = buf.int
@@ -600,12 +660,12 @@ object OnDeviceWidgetProtocol {
                 require(!buf.hasRemaining()) { "Trailing bytes in -3 frame" }
                 DecodedFastFrame(kind, slot, 0, null, body)
             }
-            -4 -> {
+            -4, -5 -> {
                 val slot = buf.int
                 val turn = buf.int
                 val len = buf.int
                 val body = ByteArray(len).also { buf.get(it) }
-                require(!buf.hasRemaining()) { "Trailing bytes in -4 frame" }
+                require(!buf.hasRemaining()) { "Trailing bytes in $kind frame" }
                 DecodedFastFrame(kind, slot, turn, null, body)
             }
             else -> throw IllegalArgumentException("Unsupported frame kind: $kind")
@@ -790,8 +850,10 @@ object OnDeviceWidgetProtocol {
         <!-- icon: ...**.../..####../.#..#.#./#...*..#/#...*..#/.#....#./..####../........ -->
         <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>html,body{background:transparent;margin:0;color:#1B1B1B;font:13px/1.3 -apple-system,sans-serif;user-select:none;overflow-x:hidden}.w{padding:10px 14px 12px}.r{display:flex;align-items:center;gap:8px;padding:7px;border-radius:12px;background:rgba(0,0,0,.06);margin-top:6px}.b{border:0;border-radius:99px;padding:5px 10px;background:rgba(0,0,0,.06);font:inherit}.on{background:#FF5A1F;color:#fff}</style></head><body><div class="w">...</div><script>const $=s=>document.querySelector(s),rd=()=>requestAnimationFrame(()=>window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight)));rd();</script></body></html>
 
-        Visual system:
+        Visual system & reliability:
         - Transparent bg (NO dark/heavy slab), height 240–360px (never 100vh). Palette: `#1B1B1B`, `#FF5A1F`, `rgba(0,0,0,.64)`, `rgba(0,0,0,.48)`, `rgba(0,0,0,.06)`, `rgba(0,0,0,.08)`, `#64CE74`, `#FFC53D`, `#F14E42`. Concise Chinese copy. Do NOT duplicate host header/Pin/Close.
+        - Canvas/SVG safety: ALWAYS set explicit non-zero CSS height (e.g., `width:100%;height:170px;display:block`) and draw inside a helper invoked on load, `requestAnimationFrame`, and `window.addEventListener('resize', draw)` (guard `w = canvas.clientWidth || 300`). NEVER leave a blank canvas!
+        - Math/plot correctness: actual JS calculation and plotting functions MUST strictly match displayed formulas term-for-term; auto-scale Y-axis across the full slider range so curves never clip; wrap long multi-line equations (e.g., Maxwell's equations) so nothing clips horizontally.
         - With a screenshot, ALL names/numbers/prices/params MUST match it accurately.
         - Optional cutout slots (max 4, only for real photos/items/products): `<img data-slot="a" data-query="物体特征" alt="物体特征">` (omit `src`; ASCII `id`, literal `id`/`query` keys in JS arrays). Skip for calculators/timers/drawing/games.
         - Optional `window.LiveFloat?.next("操作名")`. Respond concisely to same-session follow-ups (bbox JSON/refinement).

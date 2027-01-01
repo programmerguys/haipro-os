@@ -33,6 +33,7 @@ import org.json.JSONObject;
  * -2, slot, turn, htmlLen (four int32be values), SHA-256 bytes, UTF-8 HTML loads HTML5 WebView. Events: JSONL.
  * -3, slot, iconLen (three int32be values), UTF-8 normalized 8x8 iconMatrix updates the card header badge.
  * -4, slot, turn, jsonLen (four int32be values), UTF-8 JSON {"images":{id:dataUri},"missing":[id]} patches Stage 2 slot images.
+ * -5, slot, turn, jsonLen (four int32be values), UTF-8 JSON {"state":"updating"|"streaming"|"error"|"idle","message":...,"chars":N,"previewHtml":...} updates the transitional loading/streaming overlay.
  */
 final class FastLane implements Closeable {
     private static final int MAX_SPLIT = 256 * 1024;
@@ -220,6 +221,20 @@ final class FastLane implements Closeable {
                 send("slot_images", stamp + ",\"slot\":" + slot + ",\"turn\":" + turn +
                     ",\"images\":" + sanitized[1] + ",\"missing\":" + sanitized[2]);
                 owner.fastSlotImages(this, slot, turn, sanitized[0]);
+                continue;
+            }
+            if (length == -5) {
+                int slot = stream.readInt();
+                int turn = stream.readInt();
+                int jsonLen = stream.readInt();
+                if (slot < 0 || slot > 3 || turn < 1 || turn > 1_000_000 ||
+                    jsonLen < 1 || jsonLen > MAX_HTML) {
+                    throw new IOException("UPDATE_STATUS_FRAME");
+                }
+                byte[] jsonBytes = new byte[jsonLen];
+                stream.readFully(jsonBytes);
+                String statusJson = new String(jsonBytes, StandardCharsets.UTF_8);
+                owner.fastUpdateStatus(this, slot, turn, statusJson);
                 continue;
             }
             if (length < 0 || length > MAX_SPLIT) throw new IOException("SIZE");

@@ -39,6 +39,7 @@ final class HtmlCardView extends FrameLayout {
         void onNext(String label);
         boolean onPin(String metaJson);
         boolean onUnpin();
+        void onInputFocusChanged(boolean focused);
         void onClose();
     }
 
@@ -53,6 +54,7 @@ final class HtmlCardView extends FrameLayout {
         "[data-slot][data-slot-state=\"ready\"]{animation:none;background:transparent;}" +
         "img[data-slot][data-slot-state=\"missing\"]{animation:none;display:none !important;}" +
         "[data-slot][data-slot-state=\"missing\"]:empty{animation:none;display:none !important;}" +
+        "input,textarea,[contenteditable]{user-select:text !important;-webkit-user-select:text !important;touch-action:manipulation;}" +
         "@keyframes __lfSlotPulse{0%,100%{opacity:0.5}50%{opacity:0.95}}" +
         "</style>" +
         "<script id=\"__lf_slot_js\">" +
@@ -115,6 +117,37 @@ final class HtmlCardView extends FrameLayout {
         "__lfMo=new MutationObserver(function(){__lfHydrateNew();});" +
         "__lfMo.observe(document.body,{childList:true,subtree:true});}" +
         "};" +
+        "function __lfEditable(el){if(!el||el.nodeType!==1)return false;" +
+        "if(el.isContentEditable)return true;" +
+        "var tag=el.tagName;if(tag==='TEXTAREA')return !el.disabled&&!el.readOnly;" +
+        "if(tag==='INPUT'){var t=(el.type||'text').toLowerCase();" +
+        "return !el.disabled&&!el.readOnly&&t!=='range'&&t!=='checkbox'&&t!=='radio'&&t!=='button'&&t!=='submit'&&t!=='reset'&&t!=='color'&&t!=='file';}" +
+        "return false;}" +
+        "var __lfBlurTimer=null;" +
+        "document.addEventListener('pointerdown',function(e){" +
+        "var t=e.target&&e.target.closest?e.target.closest('input,textarea,[contenteditable]'):e.target;" +
+        "if(__lfEditable(t)){" +
+        "if(__lfBlurTimer){clearTimeout(__lfBlurTimer);__lfBlurTimer=null;}" +
+        "if(window.LiveFloat&&window.LiveFloat.setInputFocus)window.LiveFloat.setInputFocus(true);" +
+        "setTimeout(function(){try{if(document.activeElement!==t)t.focus();}catch(_){}},60);" +
+        "}else if(window.LiveFloat&&window.LiveFloat.setInputFocus&&__lfEditable(document.activeElement)){" +
+        "try{document.activeElement.blur();}catch(_){}" +
+        "window.LiveFloat.setInputFocus(false);}" +
+        "},true);" +
+        "document.addEventListener('focusin',function(e){" +
+        "if(__lfEditable(e.target)){" +
+        "if(__lfBlurTimer){clearTimeout(__lfBlurTimer);__lfBlurTimer=null;}" +
+        "if(window.LiveFloat&&window.LiveFloat.setInputFocus)window.LiveFloat.setInputFocus(true);" +
+        "}},true);" +
+        "document.addEventListener('focusout',function(){" +
+        "if(__lfBlurTimer)clearTimeout(__lfBlurTimer);" +
+        "__lfBlurTimer=setTimeout(function(){" +
+        "if(!__lfEditable(document.activeElement)&&window.LiveFloat&&window.LiveFloat.setInputFocus){" +
+        "window.LiveFloat.setInputFocus(false);}},180);" +
+        "},true);" +
+        "window.addEventListener('load',function(){" +
+        "setTimeout(function(){try{window.dispatchEvent(new Event('resize'));}catch(_){}reportHeight();},60);" +
+        "});" +
         "})();</script>";
     private static final int INK = 0xff1b1b1b;
     private static final int BRAND = 0xffff5a1f;
@@ -132,12 +165,17 @@ final class HtmlCardView extends FrameLayout {
     private final PinCircleButton pinButton;
     private final DrawingWebView webView;
     private final TextView placeholder;
+    private final FrameLayout updatingOverlay;
+    private final TextView updatingLabel;
+    private final TextView updatingMeta;
     private boolean pinned;
     private boolean destroyed;
     private int currentTurn;
+    private int finalLoadedTurn;
     private String currentSha = "";
     private boolean hasLoaded;
     private boolean pageFinished;
+    private boolean streamingPreviewActive;
     private String pendingSlotImagesJson;
     private int pendingSlotImagesTurn;
 
@@ -277,9 +315,29 @@ final class HtmlCardView extends FrameLayout {
             @Override public void onPageFinished(WebView view, String url) {
                 if (destroyed || !hasLoaded) return;
                 pageFinished = true;
-                setLoading(false);
                 placeholder.setVisibility(View.GONE);
-                webView.setAlpha(1f);
+                if (streamingPreviewActive) {
+                    webView.setAlpha(0.92f);
+                    view.evaluateJavascript(
+                        "(function(){var b=document.body,d=document.documentElement;" +
+                        "var h=Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0);" +
+                        "return String(Math.ceil(h||0));})()",
+                        raw -> {
+                            if (destroyed) return;
+                            double heightDp = 0;
+                            if (raw != null) {
+                                String cleaned = raw.replace("\"", "").trim();
+                                try { heightDp = Double.parseDouble(cleaned); }
+                                catch (NumberFormatException ignored) {}
+                            }
+                            if (heightDp > 0) listener.onReady(heightDp);
+                        });
+                    return;
+                }
+                setLoading(false);
+                hideUpdatingOverlay();
+                webView.animate().cancel();
+                webView.animate().alpha(1f).setDuration(180L).start();
                 final int finishedTurn = currentTurn;
                 final String finishedSha = currentSha;
                 if (pendingSlotImagesJson != null && pendingSlotImagesTurn == finishedTurn) {
@@ -304,6 +362,52 @@ final class HtmlCardView extends FrameLayout {
         });
 
         body.addView(webView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // Translucent transitional loading / streaming overlay shown immediately during @taku update_widget.
+        updatingOverlay = new FrameLayout(context);
+        updatingOverlay.setBackgroundColor(0x99FFFFFF);
+        updatingOverlay.setVisibility(View.GONE);
+        updatingOverlay.setAlpha(0f);
+        updatingOverlay.setClickable(false);
+        updatingOverlay.setFocusable(false);
+
+        LinearLayout pill = new LinearLayout(context);
+        pill.setOrientation(LinearLayout.VERTICAL);
+        pill.setGravity(Gravity.CENTER_HORIZONTAL);
+        pill.setPadding(dp(16), dp(10), dp(16), dp(10));
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(0xF21B1B1B);
+        pillBg.setCornerRadius(dp(18));
+        pill.setBackground(pillBg);
+        pill.setElevation(dp(4));
+
+        updatingLabel = new TextView(context);
+        updatingLabel.setText("正在更新卡片…");
+        updatingLabel.setTextColor(Color.WHITE);
+        updatingLabel.setTextSize(13);
+        updatingLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        updatingLabel.setSingleLine(true);
+        updatingLabel.setEllipsize(TextUtils.TruncateAt.END);
+        pill.addView(updatingLabel, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        updatingMeta = new TextView(context);
+        updatingMeta.setText("流式渲染准备中…");
+        updatingMeta.setTextColor(0xCCFFFFFF);
+        updatingMeta.setTextSize(11);
+        updatingMeta.setSingleLine(true);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        metaLp.topMargin = dp(2);
+        pill.addView(updatingMeta, metaLp);
+
+        LayoutParams pillLp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        pillLp.bottomMargin = dp(12);
+        pillLp.leftMargin = dp(16);
+        pillLp.rightMargin = dp(16);
+        updatingOverlay.addView(pill, pillLp);
+        body.addView(updatingOverlay, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
         setLoading(true);
     }
 
@@ -343,12 +447,84 @@ final class HtmlCardView extends FrameLayout {
         }
     }
 
+    WebView getWebView() { return webView; }
+
+    void focusForIme() {
+        if (destroyed) return;
+        webView.requestFocus();
+        webView.requestFocusFromTouch();
+    }
+
+    void clearInputFocus() {
+        if (destroyed) return;
+        try {
+            webView.evaluateJavascript("if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();", null);
+        } catch (RuntimeException ignored) {}
+        webView.clearFocus();
+    }
+
+    private void showUpdatingOverlay(String titleText, String subText, boolean translucentScrim) {
+        if (destroyed) return;
+        updatingLabel.setText(titleText);
+        updatingMeta.setText(subText);
+        updatingOverlay.setBackgroundColor(translucentScrim ? 0x26FFFFFF : 0x88FFFFFF);
+        if (updatingOverlay.getVisibility() != View.VISIBLE) {
+            updatingOverlay.setVisibility(View.VISIBLE);
+            updatingOverlay.setAlpha(0f);
+            updatingOverlay.animate().alpha(1f).setDuration(140L).start();
+        } else {
+            updatingOverlay.setAlpha(1f);
+        }
+    }
+
+    private void hideUpdatingOverlay() {
+        if (destroyed || updatingOverlay.getVisibility() != View.VISIBLE) return;
+        updatingOverlay.animate().cancel();
+        updatingOverlay.animate().alpha(0f).setDuration(160L).withEndAction(() -> {
+            if (!destroyed) updatingOverlay.setVisibility(View.GONE);
+        }).start();
+    }
+
+    void applyUpdateStatus(int turn, String statusJson) {
+        if (destroyed || statusJson == null || statusJson.isEmpty()) return;
+        if (turn < currentTurn || turn <= finalLoadedTurn) return;
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(statusJson);
+            String state = obj.optString("state", "updating");
+            String message = obj.optString("message", "正在更新卡片…");
+            int chars = obj.optInt("chars", 0);
+            String previewHtml = obj.optString("previewHtml", "");
+            if ("error".equals(state) || "idle".equals(state)) {
+                streamingPreviewActive = false;
+                setLoading(false);
+                hideUpdatingOverlay();
+                webView.setAlpha(1f);
+                return;
+            }
+            setLoading(true);
+            String sub = chars > 0 ? ("已流式生成 " + chars + " 字符 · 马上渲染完成") : "正在理解修改要求…";
+            if (!previewHtml.isEmpty()) {
+                streamingPreviewActive = true;
+                hasLoaded = true;
+                showUpdatingOverlay(message, sub, true);
+                String html = ensureHtmlHead(previewHtml);
+                webView.loadDataWithBaseURL(BASE_URL, html, "text/html", "utf-8", null);
+            } else {
+                showUpdatingOverlay(message, sub, false);
+                if (hasLoaded) webView.setAlpha(0.55f);
+            }
+        } catch (org.json.JSONException ignored) {}
+    }
+
     void loadHtml(String rawHtml, int turn, String sha256) {
         if (destroyed || rawHtml == null) return;
+        streamingPreviewActive = false;
         hasLoaded = true;
         pageFinished = false;
         currentTurn = turn;
+        if (turn > finalLoadedTurn) finalLoadedTurn = turn;
         currentSha = sha256 == null ? "" : sha256;
+        hideUpdatingOverlay();
         if (pendingSlotImagesTurn != turn) {
             pendingSlotImagesJson = null;
         }
@@ -469,6 +645,13 @@ final class HtmlCardView extends FrameLayout {
             if (destroyed) return;
             post(() -> {
                 if (!destroyed && listener.onUnpin()) setPinned(false);
+            });
+        }
+
+        @JavascriptInterface public void setInputFocus(boolean focused) {
+            if (destroyed) return;
+            post(() -> {
+                if (!destroyed) listener.onInputFocusChanged(focused);
             });
         }
 

@@ -351,4 +351,41 @@ class OnDeviceWidgetEngineTest {
         assertTrue(fallbackPrompt.contains("补充修改要求"))
         assertTrue(fallbackPrompt.contains("旧卡"))
     }
+
+    @Test
+    fun encodesUpdateStatusFrameAndBuildsSafeStreamingPreviewAndSoftClipsMediaAudio() {
+        val frame = OnDeviceWidgetProtocol.encodeUpdateStatusFrame(
+            slot = 0,
+            turn = 3,
+            state = "streaming",
+            message = "流式生成中：自动缩放纵轴",
+            chars = 840,
+            previewHtml = "<!DOCTYPE html><html><body><div>预览</div></body></html>",
+        )
+        val decoded = OnDeviceWidgetProtocol.decodeFrame(frame)
+        assertEquals(-5, decoded.kind)
+        assertEquals(0, decoded.slot)
+        assertEquals(3, decoded.turn)
+        val obj = JSONObject(String(decoded.payloadBytes, StandardCharsets.UTF_8))
+        assertEquals("streaming", obj.getString("state"))
+        assertEquals(840, obj.getInt("chars"))
+        assertTrue(obj.getString("previewHtml").contains("预览"))
+
+        val partial =
+            "<!-- icon: ......../..####../..#**#../..#**#../..####../......../......../........ -->\n" +
+                "<!DOCTYPE html><html><head><style>.w{padding:10px}</style></head>" +
+                "<body><div class=\"w\"><h3>傅里叶波形</h3><p>分量 1Hz 与 3Hz 逐点相加演示区域</p><canvas id=\"c\"></canvas><script>const x = 1"
+        val preview = OnDeviceWidgetProtocol.buildStreamingPreviewHtml(partial)
+        assertTrue(preview != null && preview.contains("傅里叶波形"))
+        assertFalse(preview!!.contains("<script"))
+        assertTrue(preview.endsWith("</body></html>"))
+
+        // Soft limiter keeps normal samples linear and prevents 16-bit wrap/clipping at loud peaks.
+        assertEquals(10_000, MediaAudioBooster.softClip(10_000.0))
+        assertEquals(-10_000, MediaAudioBooster.softClip(-10_000.0))
+        val loudPos = MediaAudioBooster.softClip(90_000.0)
+        val loudNeg = MediaAudioBooster.softClip(-90_000.0)
+        assertTrue(loudPos in 28_001..32_767)
+        assertTrue(loudNeg in -32_768..-28_001)
+    }
 }

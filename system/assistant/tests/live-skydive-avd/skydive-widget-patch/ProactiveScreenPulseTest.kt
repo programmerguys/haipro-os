@@ -29,20 +29,29 @@ class ProactiveScreenPulseTest {
         assertNull(pulse.onFrame(0L, 1L, 1L, 0L))
         // Scrolling updates generation repeatedly
         assertNull(pulse.onFrame(2_000L, 1L, 2L, 0L))
-        assertNull(pulse.onFrame(2_800L, 1L, 3L, 0L))
+        assertNull(pulse.onFrame(2_400L, 1L, 3L, 0L))
+        assertNull(pulse.onFrame(2_800L, 1L, 4L, 0L))
         // Not settled yet (only 1000ms since 2800)
-        assertNull(pulse.onFrame(3_800L, 1L, 3L, 0L))
+        assertNull(pulse.onFrame(3_800L, 1L, 4L, 0L))
         // Settled at 4400 -> fires content_settled
-        val first = pulse.onFrame(4_400L, 1L, 3L, 0L)
+        val first = pulse.onFrame(4_400L, 1L, 4L, 0L)
         assertNotNull(first)
         assertTrue(first!!.contains("content_settled"))
 
         // Another window switch during cooldown (t=6000) waits until cooldown elapses (4400 + 8000 = 12400)
-        assertNull(pulse.onFrame(6_000L, 2L, 4L, 0L))
-        assertNull(pulse.onFrame(8_000L, 2L, 4L, 0L))
-        val second = pulse.onFrame(12_500L, 2L, 4L, 0L)
+        assertNull(pulse.onFrame(6_000L, 2L, 5L, 0L))
+        assertNull(pulse.onFrame(8_000L, 2L, 5L, 0L))
+        val second = pulse.onFrame(12_500L, 2L, 5L, 0L)
         assertNotNull(second)
         assertTrue(second!!.contains("window_switch"))
+    }
+
+    @Test
+    fun `suppresses content_settled pulses while a floating widget is actively interacted with`() {
+        val pulse = ProactiveScreenPulse(startupGraceMs = 1_000L, settleMs = 1_000L, cooldownMs = 5_000L)
+        assertNull(pulse.onFrame(0L, 1L, 1L, 0L, widgetActive = true))
+        assertNull(pulse.onFrame(2_000L, 1L, 5L, 0L, widgetActive = true))
+        assertNull(pulse.onFrame(4_000L, 1L, 5L, 0L, widgetActive = true))
     }
 
     @Test

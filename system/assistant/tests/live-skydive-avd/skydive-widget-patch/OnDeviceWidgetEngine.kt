@@ -268,6 +268,8 @@ internal object OnDeviceWidgetEngine {
                 .put("startedAt", startedAtMs)
     }
 
+    fun isActive(): Boolean = active?.let { !it.stopped } == true
+
     fun statusJson(): JSONObject {
         val cur = active
         return JSONObject()
@@ -566,9 +568,9 @@ internal object OnDeviceWidgetEngine {
             }
         }
 
-        // Scene A: in-place hot update on active session (opened card or unopened pill).
+        // Scene A: non-blocking in-place hot update on active session with immediate loading transition & streaming preview.
         if (matchedActive != null && activeConfig != null) {
-            return@withContext updateActiveSession(app, matchedActive!!, activeConfig!!, activeSeq, activeNextTurn, cleanRequest)
+            return@withContext startAsyncActiveUpdate(app, matchedActive!!, activeConfig!!, activeSeq, activeNextTurn, cleanRequest)
         }
 
         // Scene C1: no active session & no target -> fall back to place().
@@ -604,6 +606,52 @@ internal object OnDeviceWidgetEngine {
         return@withContext updatePinnedInBackground(app, widget, cleanRequest)
     }
 
+    private fun startAsyncActiveUpdate(
+        app: Context,
+        session: ActiveSession,
+        config: DeepSeekWidgetConfig,
+        mySeq: Int,
+        nextTurn: Int,
+        cleanRequest: String,
+    ): String {
+        val lane = session.lane ?: throw SkydiveRejected("当前卡片连接已断开，无法原地更新")
+        val hint = cleanRequest.replace(Regex("\\s+"), " ").take(26)
+        // Immediately notify LiveFloat to show the transitional loading state before network starts.
+        lane.sendRaw(
+            OnDeviceWidgetProtocol.encodeUpdateStatusFrame(
+                slot = 0,
+                turn = nextTurn,
+                state = "updating",
+                message = "正在更新：$hint",
+                chars = 0,
+            ),
+        )
+        session.job = session.scope.launch {
+            try {
+                updateActiveSession(app, session, config, mySeq, nextTurn, cleanRequest)
+            } catch (_: CancellationException) {
+                // Superseded by a newer update or session close.
+            } catch (e: Exception) {
+                if (!session.stopped && session.generationSeq.get() == mySeq) {
+                    val errMsg = e.message ?: e.javaClass.simpleName
+                    session.lastError = errMsg
+                    session.state = if (session.htmlSource != null) "ready" else "pill_ready"
+                    Log.w(TAG, "[${session.id}] async active update failed: $errMsg")
+                    lane.sendRaw(
+                        OnDeviceWidgetProtocol.encodeUpdateStatusFrame(
+                            slot = 0,
+                            turn = nextTurn,
+                            state = "error",
+                            message = "更新失败，保留原卡片",
+                            chars = 0,
+                        ),
+                    )
+                }
+            }
+        }
+        return "已向「${session.label}」发出更新需求，卡片已进入更新过渡态并开始流式渲染。"
+    }
+
     private suspend fun updateActiveSession(
         app: Context,
         session: ActiveSession,
@@ -614,9 +662,10 @@ internal object OnDeviceWidgetEngine {
     ): String {
         val t0 = SystemClock.elapsedRealtime()
         val lane = session.lane ?: throw SkydiveRejected("当前卡片连接已断开，无法原地更新")
-        val wasOpen = session.state == "ready" || session.state == "opening" || session.state == "generating"
+        val wasOpen = session.state == "ready" || session.state == "opening" || session.state == "generating" || session.state == "updating"
         val prevIcon = session.iconMatrix
         val prevSlotImages = session.slotImages?.images.orEmpty()
+        val hint = cleanRequest.replace(Regex("\\s+"), " ").take(26)
 
         val rawSnapshot = synchronized(session.messages) { ArrayList(session.messages) }
         val (prefixMsgs, hasPrevAssistant) = OnDeviceWidgetProtocol.trimTrailingCancelledUser(rawSnapshot)
@@ -644,6 +693,8 @@ internal object OnDeviceWidgetEngine {
         )
         workingMsgs.add(JSONObject().put("role", "user").put("content", updatePrompt))
 
+        var lastProgressAt = 0L
+        var lastPreviewLen = 0
         val result = try {
             generateHtmlWithRepair(
                 logId = session.id,
@@ -656,6 +707,30 @@ internal object OnDeviceWidgetEngine {
                 screenCaptureMs = session.screenCaptureMs,
                 visionPrepMs = session.visionPrepMs,
                 startedAtMs = t0,
+                onStreamChunk = { accumulated ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastProgressAt >= 280L && !session.stopped && session.generationSeq.get() == mySeq) {
+                        lastProgressAt = now
+                        val preview =
+                            if (accumulated.length - lastPreviewLen >= 320) {
+                                OnDeviceWidgetProtocol.buildStreamingPreviewHtml(accumulated)?.also {
+                                    lastPreviewLen = accumulated.length
+                                }
+                            } else {
+                                null
+                            }
+                        lane.sendRaw(
+                            OnDeviceWidgetProtocol.encodeUpdateStatusFrame(
+                                slot = 0,
+                                turn = nextTurn,
+                                state = "streaming",
+                                message = "流式生成中：$hint",
+                                chars = accumulated.length,
+                                previewHtml = preview,
+                            ),
+                        )
+                    }
+                },
             )
         } catch (e: CancellationException) {
             throw e
@@ -1056,6 +1131,23 @@ internal object OnDeviceWidgetEngine {
             stopActiveLocked(app, "STOP")
         }
         "Floating widget card and pill cleared completely."
+    }
+
+    /**
+     * Generates and caches an offline HTML5 asset for a legacy pinned card directly in the background
+     * (without popping any floating window) so the Panels board can immediately render it live inline.
+     */
+    suspend fun hydratePinnedAsset(
+        context: Context,
+        widget: PinnedWidget,
+    ): String = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val existing = PinnedWidgetAssetStore.get(app).load(widget.id)
+        if (existing != null && existing.html.isNotBlank()) {
+            return@withContext "已就绪：${widget.title}"
+        }
+        val req = widget.request.ifBlank { "制作与「${widget.title}」匹配的紧凑可交互 HTML5 工具卡" }
+        updatePinnedInBackground(app, widget, req)
     }
 
     private fun stopActiveLocked(app: Context, reason: String) {
@@ -1527,6 +1619,9 @@ internal object OnDeviceWidgetEngine {
                 session.messages.add(workingMessages.last())
             }
         }
+        var lastProgressAt = 0L
+        var lastPreviewLen = 0
+        val hint = session.label.take(20)
         val result = generateHtmlWithRepair(
             logId = session.id,
             config = config,
@@ -1538,6 +1633,31 @@ internal object OnDeviceWidgetEngine {
             screenCaptureMs = session.screenCaptureMs,
             visionPrepMs = session.visionPrepMs,
             startedAtMs = t0,
+            onStreamChunk = { accumulated ->
+                val lane = session.lane
+                val now = SystemClock.elapsedRealtime()
+                if (lane != null && now - lastProgressAt >= 280L && !session.stopped && session.generationSeq.get() == mySeq) {
+                    lastProgressAt = now
+                    val preview =
+                        if (accumulated.length - lastPreviewLen >= 320) {
+                            OnDeviceWidgetProtocol.buildStreamingPreviewHtml(accumulated)?.also {
+                                lastPreviewLen = accumulated.length
+                            }
+                        } else {
+                            null
+                        }
+                    lane.sendRaw(
+                        OnDeviceWidgetProtocol.encodeUpdateStatusFrame(
+                            slot = 0,
+                            turn = nextTurn,
+                            state = "streaming",
+                            message = "正在生成：$hint",
+                            chars = accumulated.length,
+                            previewHtml = preview,
+                        ),
+                    )
+                }
+            },
         )
         if (session.stopped || session.generationSeq.get() != mySeq) {
             throw CancellationException("Session turn superseded")
@@ -1560,6 +1680,7 @@ internal object OnDeviceWidgetEngine {
         screenCaptureMs: Long?,
         visionPrepMs: Long?,
         startedAtMs: Long,
+        onStreamChunk: ((String) -> Unit)? = null,
     ): Stage1Result {
         var lastErr: Exception? = null
         for (attempt in 0 until 3) {
@@ -1571,6 +1692,7 @@ internal object OnDeviceWidgetEngine {
                 isCancelled = isCancelled,
                 messages = workingMessages,
                 maxTokens = OnDeviceWidgetProtocol.DEFAULT_MAX_TOKENS,
+                onChunk = onStreamChunk,
             )
             if (isCancelled() || gen.cancelled) throw CancellationException("Cancelled")
             try {
@@ -1648,6 +1770,7 @@ internal object OnDeviceWidgetEngine {
         isCancelled: () -> Boolean,
         messages: List<JSONObject>,
         maxTokens: Int,
+        onChunk: ((String) -> Unit)? = null,
     ): StreamGenResult {
         if (isCancelled()) throw CancellationException("Cancelled before stream start")
         val t0 = SystemClock.elapsedRealtime()
@@ -1732,6 +1855,7 @@ internal object OnDeviceWidgetEngine {
                         if (delta.isEmpty()) continue
                         if (ttftMs == null) ttftMs = SystemClock.elapsedRealtime() - t0
                         full.append(delta)
+                        onChunk?.invoke(full.toString())
                     }
                 }
             }

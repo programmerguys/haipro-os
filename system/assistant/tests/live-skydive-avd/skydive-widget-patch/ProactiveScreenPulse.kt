@@ -11,9 +11,9 @@ internal object ProactiveScreenConfig {
     private const val KEY_COOLDOWN_MS = "cooldown_ms"
 
     const val DEFAULT_ENABLED = true
-    const val DEFAULT_STARTUP_GRACE_MS = 4_500L
-    const val DEFAULT_SETTLE_MS = 1_600L
-    const val DEFAULT_COOLDOWN_MS = 9_000L
+    const val DEFAULT_STARTUP_GRACE_MS = 3_000L
+    const val DEFAULT_SETTLE_MS = 2_000L
+    const val DEFAULT_COOLDOWN_MS = 10_000L
 
     fun isEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, DEFAULT_ENABLED)
@@ -86,8 +86,9 @@ internal class ProactiveScreenPulse(
     }
 
     /**
-     * Evaluates the latest delivered frame. Returns a proactive observation prompt when the screen
-     * has changed and settled cleanly outside cooldown, or null otherwise.
+     * Evaluates the latest delivered frame. Returns a quiet first-person check-in signal ONLY when
+     * the screen has meaningfully changed and settled outside cooldown (and not while the user is
+     * actively interacting with a floating widget), or null otherwise.
      */
     @Synchronized
     fun onFrame(
@@ -95,6 +96,7 @@ internal class ProactiveScreenPulse(
         window: Long,
         generation: Long,
         inputGeneration: Long,
+        widgetActive: Boolean = false,
     ): String? {
         if (!enabled()) return null
 
@@ -131,6 +133,15 @@ internal class ProactiveScreenPulse(
             return null
         }
 
+        // While an interactive floating widget is open, ignore routine content repaints (slider drags,
+        // tab switches) so we do not spam pulses or interrupt the user's card manipulation.
+        if (widgetActive && !pendingWindowChange) {
+            observedGeneration = generation
+            lastChangeAtMs = null
+            pendingContentDelta = 0L
+            return null
+        }
+
         val changedAt = lastChangeAtMs ?: return null
         val significant = pendingWindowChange || pendingContentDelta >= MIN_CONTENT_STEPS
         if (!significant) return null
@@ -155,15 +166,16 @@ internal class ProactiveScreenPulse(
     }
 
     companion object {
-        private const val MIN_CONTENT_STEPS = 2L
+        private const val MIN_CONTENT_STEPS = 3L
 
         fun buildPrompt(reason: String): String =
-            "[HaiPro Screen Updated] ($reason) The user's screen has changed and settled on a new view. " +
-                "Proactively inspect the latest screen: " +
-                "1) If any existing @taku option buttons or ink marks no longer match this screen, clear them with @taku clear_options / annotations.clear. " +
-                "2) If you spot useful, actionable, or interesting details (such as a chat plan/time/reminder, comparison, address, form, or task worth handling), " +
-                "circle the key area with computer.ink and place 1–3 concise clickable @taku option buttons right beside it (with full context in payload), and optionally say one short helpful line. " +
-                "3) Never silently tap, send messages, pay, or run @taku task without user authorization—propose clickable option buttons instead. " +
-                "If nothing on this screen needs attention right now, stay quiet and do nothing."
+            "[HaiPro Screen Updated] ($reason) Notice from the user's first-person view: the screen settled on a new view. " +
+                "1) First, clear any outdated ink marks or @taku option buttons that no longer match this screen (annotations.clear / @taku clear_options). " +
+                "2) Proactively inspect the screen from the user's FIRST-PERSON perspective: if there is useful information, decisions, or details worth pointing out " +
+                "(e.g. a game board/shop/items like TFT, a stock chart/K-line/numbers, a video lecture/diagram/formula, foreign text to translate, product/price details, settings, dense text, or an important message/alert), " +
+                "PROACTIVELY draw BOTH pen marks (pen/pen2/pen3/pen4 circles, arrows, lines, highlights) AND clear on-screen text1 annotations (short callouts, translations, or a concise 2-line takeaway note in open space; use tool:\"bg\" on/off over noisy pixels) WITHOUT waiting to be asked! " +
+                "Marks and text1 are silent and unobtrusive—add a brief @taku say when a short spoken headline helps (and optional 1–2 @taku option buttons if actionable). " +
+                "3) Only leave the screen blank on bare launcher/home screens, empty transitions, or casual rapid scrolling with nothing useful to mark. " +
+                "4) NEVER scroll, swipe, tap, send messages, pay, or run @taku task on your own in response to this notice."
     }
 }

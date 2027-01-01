@@ -1,7 +1,24 @@
 package org.agentos.agent.home.panels
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+import org.agentos.agent.live.skydive.OnDeviceWidgetEngine
+import org.agentos.agent.live.skydive.PinnedWidgetAsset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,7 +46,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -134,9 +153,23 @@ fun HomePanelBoardPage(
     scope.launch {
       try {
         SkydiveWidgetBridge.reopenPinned(context, widget)
-        Toast.makeText(context, "已打开 ${widget.title}", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "已弹出浮窗：${widget.title}", Toast.LENGTH_SHORT).show()
       } catch (e: Exception) {
-        Toast.makeText(context, "暂时无法打开悬浮卡：${e.message ?: "桥接未连接"}", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "暂时无法弹出浮窗：${e.message ?: "桥接未连接"}", Toast.LENGTH_SHORT).show()
+      } finally {
+        busyOpenId = null
+      }
+    }
+  }
+
+  fun hydrateWidgetInline(widget: PinnedWidget) {
+    if (busyOpenId != null) return
+    busyOpenId = widget.id
+    scope.launch {
+      try {
+        OnDeviceWidgetEngine.hydratePinnedAsset(context, widget)
+      } catch (e: Exception) {
+        Toast.makeText(context, "渲染失败：${e.message ?: "请检查网络或配置"}", Toast.LENGTH_SHORT).show()
       } finally {
         busyOpenId = null
       }
@@ -275,14 +308,17 @@ fun HomePanelBoardPage(
 
       for (widget in pinned) key(widget.id) {
         PinnedWidgetCard(
+          context = context,
           widget = widget,
           backdrop = backdrop,
           rim = rim,
           opening = busyOpenId == widget.id,
           onValueCommit = { next -> controller.pinnedWidgets.updateValue(widget.id, next) },
           onOpen = { reopenWidget(widget) },
+          onHydrateInline = { hydrateWidgetInline(widget) },
           onUnpin = {
             controller.pinnedWidgets.unpin(widget.id)
+            PinnedWidgetAssetStore.get(context).delete(widget.id)
             Toast.makeText(context, "已移除 ${widget.title}", Toast.LENGTH_SHORT).show()
           },
         )
@@ -436,25 +472,35 @@ private fun EmptyPanelsCard(backdrop: Backdrop?, rim: Brush) {
 
 @Composable
 private fun PinnedWidgetCard(
+  context: android.content.Context,
   widget: PinnedWidget,
   backdrop: Backdrop?,
   rim: Brush,
   opening: Boolean,
   onValueCommit: (Double) -> Unit,
   onOpen: () -> Unit,
+  onHydrateInline: () -> Unit,
   onUnpin: () -> Unit,
 ) {
   val colors = TakuTheme.colors
+  val htmlAsset by produceState<PinnedWidgetAsset?>(
+    initialValue = null,
+    key1 = widget.id,
+    key2 = widget.updatedAt,
+    key3 = widget.turn,
+  ) {
+    value = withContext(Dispatchers.IO) { PinnedWidgetAssetStore.get(context).load(widget.id) }
+  }
+  val hasLiveHtml = htmlAsset != null && htmlAsset!!.html.isNotBlank()
   var sliderValue by remember(widget.id, widget.p) {
     mutableDoubleStateOf(widget.p ?: ((widget.scrubMin + widget.scrubMax) / 2.0))
   }
-  val hasSlider = widget.p != null && widget.scrubMax > widget.scrubMin
+  val hasSlider = !hasLiveHtml && widget.p != null && widget.scrubMax > widget.scrubMin
   val shape = RoundedCornerShape(TakuRadius.card)
   val unit = remember(widget) { inferUnit(widget) }
 
   // Filter raw texts cleanly, merge split number+unit pairs (e.g. "270" + "ml" -> "270 ml"),
-  // and extract structured (label, value) metric tiles. Drop only the first occurrence of
-  // scrubLabel (the slider's own caption) so a metric tile with the same label keeps alignment.
+  // and extract structured (label, value) metric tiles.
   val minStr = formatNumber(widget.scrubMin)
   val maxStr = formatNumber(widget.scrubMax)
   val curStr = formatNumber(widget.p)
@@ -469,6 +515,7 @@ private fun PinnedWidgetCard(
         .filter { token ->
           when {
             token.isBlank() || token == cleanTitle || token == minStr || token == maxStr -> false
+            token == "HTML5 互动工具" -> false
             !droppedScrubLabel && cleanScrub.isNotBlank() && token == cleanScrub -> {
               droppedScrubLabel = true
               false
@@ -493,18 +540,24 @@ private fun PinnedWidgetCard(
     modifier = Modifier
       .fillMaxWidth()
       .shadow(elevation = 8.dp, shape = shape, ambientColor = colors.shadowBadge, spotColor = colors.shadowBadge)
-      .border(1.dp, rim, shape)
-      .clickable(onClick = onOpen),
+      .border(1.dp, rim, shape),
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 14.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+        .padding(
+          start = if (hasLiveHtml) 6.dp else 14.dp,
+          end = if (hasLiveHtml) 6.dp else 14.dp,
+          top = 12.dp,
+          bottom = if (hasLiveHtml) 8.dp else 14.dp,
+        ),
+      verticalArrangement = Arrangement.spacedBy(if (hasLiveHtml) 4.dp else 12.dp),
     ) {
-      // Taku Card Header: 40dp DotMatrix badge (custom 8×8 DeepSeek icon or PixelGlyph fallback) + title left, timestamp right
+      // Compact Card Header: 36dp DotMatrix badge + title left, timestamp + subtle pop-out & remove icons right.
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = if (hasLiveHtml) 10.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
@@ -515,15 +568,15 @@ private fun PinnedWidgetCard(
         ) {
           Box(
             modifier = Modifier
-              .size(40.dp)
+              .size(36.dp)
               .clip(CircleShape)
               .background(if (opening) PanelTokens.brand.copy(alpha = 0.14f) else colors.fillSubtle),
             contentAlignment = Alignment.Center,
           ) {
             WidgetDotGlyph(
-              iconMatrix = widget.iconMatrix,
+              iconMatrix = htmlAsset?.iconMatrix ?: widget.iconMatrix,
               fallbackGlyph = inferGlyph(widget.title),
-              size = 28.dp,
+              size = 24.dp,
               fallbackColor = if (opening) PanelTokens.brand else colors.icon,
               inkColor = if (opening) PanelTokens.brand else if (colors.isDark) colors.icon else PanelTokens.solidInk,
             )
@@ -535,16 +588,53 @@ private fun PinnedWidgetCard(
             overflow = TextOverflow.Ellipsis,
           )
         }
-        Spacer(Modifier.width(8.dp))
-        BasicText(
-          text = formatRelativeTime(widget.updatedAt),
-          style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 12.sp),
-          maxLines = 1,
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          BasicText(
+            text = formatRelativeTime(widget.updatedAt),
+            style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 11.sp),
+            maxLines = 1,
+          )
+          Box(
+            modifier = Modifier
+              .clip(CircleShape)
+              .background(colors.fillSubtle)
+              .clickable(enabled = !opening, onClick = onOpen)
+              .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            BasicText(
+              text = if (opening) "…" else "浮窗",
+              style = TakuTheme.type.bodySmMedium.copy(color = colors.textSecondary, fontSize = 11.sp),
+              maxLines = 1,
+            )
+          }
+          Box(
+            modifier = Modifier
+              .size(26.dp)
+              .clip(CircleShape)
+              .background(colors.fillSubtle)
+              .clickable(onClick = onUnpin),
+            contentAlignment = Alignment.Center,
+          ) {
+            BasicText(
+              text = "×",
+              style = TakuTheme.type.bodyMdMedium.copy(color = colors.textTertiary, fontSize = 15.sp),
+              maxLines = 1,
+            )
+          }
+        }
       }
 
-      // Hero metric & summary row (RangeScale / MetricSummary hierarchy)
-      if (hasSlider) {
+      if (hasLiveHtml) {
+        // Directly render the interactive offline HTML5 widget inline inside the Panel card!
+        InlineHtmlWidgetBody(
+          asset = htmlAsset!!,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      } else if (hasSlider) {
         Row(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
           verticalAlignment = Alignment.Bottom,
@@ -605,137 +695,303 @@ private fun PinnedWidgetCard(
           onValueChange = { sliderValue = it },
           onValueCommitted = onValueCommit,
         )
-      } else if (!summary.isNullOrBlank()) {
-        BasicText(
-          text = summary,
-          style = TakuTheme.type.headingXl.copy(
-            color = colors.textPrimary,
-            fontSize = 22.sp,
-            lineHeight = 28.sp,
-          ),
-          modifier = Modifier.padding(horizontal = 2.dp),
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
 
-      // Structured inset tiles (12dp radius, --fills-inset-content-background rgba(0,0,0,0.06))
-      if (metricPairs != null) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
-        ) {
-          for ((idx, pair) in metricPairs.withIndex()) {
-            val highlight = idx == metricPairs.lastIndex && metricPairs.size >= 2
-            Column(
-              modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(TakuRadius.lg))
-                .background(if (highlight) PanelTokens.positiveFill else colors.fillPlaceholder)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              BasicText(
-                text = pair.first,
-                style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 12.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              BasicText(
-                text = pair.second,
-                style = TakuTheme.type.headingLg.copy(
-                  color = colors.textPrimary,
-                  fontSize = 19.sp,
-                  fontWeight = FontWeight.Medium,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
+        if (metricPairs != null) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+          ) {
+            for ((idx, pair) in metricPairs.withIndex()) {
+              val highlight = idx == metricPairs.lastIndex && metricPairs.size >= 2
+              Column(
+                modifier = Modifier
+                  .weight(1f)
+                  .clip(RoundedCornerShape(TakuRadius.lg))
+                  .background(if (highlight) PanelTokens.positiveFill else colors.fillPlaceholder)
+                  .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                BasicText(
+                  text = pair.first,
+                  style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 12.sp),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                BasicText(
+                  text = pair.second,
+                  style = TakuTheme.type.headingLg.copy(
+                    color = colors.textPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Medium,
+                  ),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
             }
           }
         }
-      } else if (remaining.isNotEmpty()) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(TakuRadius.lg))
-            .background(colors.fillPlaceholder)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          remaining.take(3).forEachIndexed { idx, line ->
-            if (idx > 0) {
-              Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(colors.strokeHairline))
-            }
-            BasicText(
-              text = line,
-              style = TakuTheme.type.bodyMd.copy(color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp),
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-      }
-
-      // Micro tags row (--fills-tag-background, no middle-dot separators)
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.fillSubtle)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        ) {
+      } else {
+        // Legacy pinned card without cached HTML snapshot yet: show concise summary + one-tap inline hydration.
+        val desc = summary?.takeIf { it.isNotBlank() }
+          ?: widget.request.trim().take(80).takeIf { it.isNotBlank() }
+        if (!desc.isNullOrBlank()) {
           BasicText(
-            text = "第 ${widget.turn} 步",
-            style = TakuTheme.type.bodySmMedium.copy(color = colors.textTertiary, fontSize = 11.sp),
+            text = desc,
+            style = TakuTheme.type.bodyMd.copy(
+              color = colors.textSecondary,
+              fontSize = 13.sp,
+              lineHeight = 19.sp,
+            ),
+            modifier = Modifier.padding(horizontal = 2.dp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
           )
         }
-        if (widget.nextLabel.isNotBlank()) {
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(6.dp))
-              .background(colors.fillSubtle)
-              .padding(horizontal = 8.dp, vertical = 3.dp),
-          ) {
-            BasicText(
-              text = cleanCopy(widget.nextLabel),
-              style = TakuTheme.type.bodySm.copy(color = colors.textTertiary, fontSize = 11.sp),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-      }
-
-      // Zile Standard ActionRow: 40dp pill buttons, 8dp gap, Secondary left, Primary (+ Sparkle) right
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
         TakuButton(
-          label = "移除",
-          onClick = onUnpin,
-          style = ButtonStyle.Secondary,
-          size = ButtonSize.Large,
-          modifier = Modifier.weight(1f),
-        )
-        TakuButton(
-          label = if (opening) "打开中" else "打开卡片",
-          onClick = onOpen,
+          label = if (opening) "正在渲染卡片…" else "加载交互卡片",
+          onClick = onHydrateInline,
           style = ButtonStyle.Primary,
           size = ButtonSize.Large,
           icon = TakuIcons.Sparkle,
           enabled = !opening,
-          modifier = Modifier.weight(1.35f),
+          modifier = Modifier.fillMaxWidth(),
         )
       }
     }
   }
+}
+
+private const val PANEL_INLINE_BASE_URL = "https://livefloat.local/"
+private const val PANEL_INLINE_HEAD =
+  "<style id=\"__lf_panel_css\">" +
+    "[data-slot]:not([data-slot-state=\"ready\"]):not([data-slot-state=\"missing\"]){" +
+    "background:rgba(0,0,0,0.06);animation:__lfSlotPulse 1.15s ease-in-out infinite;}" +
+    "img[data-slot]:not([data-slot-state=\"ready\"]):not([data-slot-state=\"missing\"]){" +
+    "content:url(\"data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7\");" +
+    "object-fit:cover;color:transparent;}" +
+    "[data-slot][data-slot-state=\"ready\"]{animation:none;background:transparent;}" +
+    "img[data-slot][data-slot-state=\"missing\"]{animation:none;display:none !important;}" +
+    "[data-slot][data-slot-state=\"missing\"]:empty{animation:none;display:none !important;}" +
+    "input,textarea,[contenteditable]{user-select:text !important;-webkit-user-select:text !important;touch-action:manipulation;}" +
+    "@keyframes __lfSlotPulse{0%,100%{opacity:0.5}50%{opacity:0.95}}" +
+    "</style>" +
+    "<script id=\"__lf_panel_js\">" +
+    "(function(){" +
+    "if(window.__liveFloatPatchImages)return;" +
+    "window.__liveFloatSlotImages=window.__liveFloatSlotImages||{};" +
+    "function esc(s){return (window.CSS&&CSS.escape)?CSS.escape(s):String(s).replace(/[\"\\\\]/g,'\\\\$&');}" +
+    "function reportHeight(){try{var b=document.body,d=document.documentElement;" +
+    "var h=Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0);" +
+    "if(h>0&&window.LiveFloat&&window.LiveFloat.ready)window.LiveFloat.ready(Math.ceil(h));}catch(e){}}" +
+    "window.__liveFloatPatchImages=function(raw){try{" +
+    "var p=typeof raw==='string'?JSON.parse(raw):raw;if(!p)return;" +
+    "var imgs=p.images||{};var miss=Array.isArray(p.missing)?p.missing:[];" +
+    "Object.keys(imgs).forEach(function(id){" +
+    "var uri=imgs[id];if(typeof uri!=='string'||uri.indexOf('data:image/')!==0)return;" +
+    "window.__liveFloatSlotImages[id]=uri;" +
+    "document.querySelectorAll('[data-slot=\"'+esc(id)+'\"]').forEach(function(el){" +
+    "if(el.tagName==='IMG'){el.src=uri;el.setAttribute('data-slot-state','ready');}" +
+    "else{el.style.backgroundImage='url(\"'+uri+'\")';el.style.backgroundSize='cover';el.style.backgroundPosition='center';el.setAttribute('data-slot-state','ready');}" +
+    "});});" +
+    "miss.forEach(function(id){if(window.__liveFloatSlotImages[id])return;" +
+    "document.querySelectorAll('[data-slot=\"'+esc(id)+'\"]').forEach(function(el){" +
+    "if(el.getAttribute('data-slot-state')!=='ready')el.setAttribute('data-slot-state','missing');});});" +
+    "requestAnimationFrame(reportHeight);setTimeout(reportHeight,200);" +
+    "}catch(e){}};" +
+    "document.addEventListener('pointerdown',function(e){" +
+    "var t=e.target;var drag=!!(t&&t.closest&&t.closest('canvas,input[type=\"range\"]'));" +
+    "if(window.LiveFloat&&window.LiveFloat.setDragging)window.LiveFloat.setDragging(drag);" +
+    "},true);" +
+    "function endDrag(){if(window.LiveFloat&&window.LiveFloat.setDragging)window.LiveFloat.setDragging(false);}" +
+    "document.addEventListener('pointerup',endDrag,true);" +
+    "document.addEventListener('pointercancel',endDrag,true);" +
+    "window.addEventListener('load',function(){" +
+    "setTimeout(function(){try{window.dispatchEvent(new Event('resize'));}catch(_){}reportHeight();},60);" +
+    "if(window.ResizeObserver&&document.body){new ResizeObserver(function(){reportHeight();}).observe(document.body);}" +
+    "});" +
+    "})();</script>"
+
+private fun prepareInlinePanelHtml(rawHtml: String): String {
+  val lower = rawHtml.lowercase(Locale.ROOT)
+  val inject = buildString {
+    if (!lower.contains("name=\"viewport\"") && !lower.contains("name='viewport'")) {
+      append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\">")
+    }
+    if (!lower.contains("<meta charset")) append("<meta charset=\"utf-8\">")
+    if (!rawHtml.contains("__liveFloatPatchImages")) append(PANEL_INLINE_HEAD)
+  }
+  if (inject.isEmpty()) return rawHtml
+  val headEnd = lower.indexOf("</head>")
+  if (headEnd >= 0) return rawHtml.substring(0, headEnd) + inject + rawHtml.substring(headEnd)
+  val htmlOpen = lower.indexOf("<html")
+  if (htmlOpen >= 0) {
+    val gt = rawHtml.indexOf('>', htmlOpen)
+    if (gt >= 0) return rawHtml.substring(0, gt + 1) + "<head>" + inject + "</head>" + rawHtml.substring(gt + 1)
+  }
+  return "<!DOCTYPE html><html><head>$inject<style>html,body{background:transparent;margin:0;padding:0;}</style></head><body>$rawHtml</body></html>"
+}
+
+/**
+ * Embedded transparent WebView that plays nicely inside the scrollable Panels board:
+ * horizontal drags (sliders) and canvas touches claim pointer ownership, while ordinary vertical
+ * swipes pass through to scroll the Panels column smoothly.
+ */
+private class InlinePanelWebView(context: android.content.Context) : WebView(context) {
+  @Volatile var interactiveDrag = false
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private var downX = 0f
+  private var downY = 0f
+
+  override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+    when (ev.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        downX = ev.x
+        downY = ev.y
+        if (interactiveDrag) parent?.requestDisallowInterceptTouchEvent(true)
+      }
+      MotionEvent.ACTION_MOVE -> {
+        val dx = abs(ev.x - downX)
+        val dy = abs(ev.y - downY)
+        if (interactiveDrag || (dx > touchSlop && dx > dy)) {
+          parent?.requestDisallowInterceptTouchEvent(true)
+        }
+      }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        interactiveDrag = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+      }
+    }
+    return super.dispatchTouchEvent(ev)
+  }
+}
+
+@SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+@Composable
+private fun InlineHtmlWidgetBody(
+  asset: PinnedWidgetAsset,
+  modifier: Modifier = Modifier,
+) {
+  var heightDp by remember(asset.id) { mutableFloatStateOf(220f) }
+  val contentKey = remember(asset.id, asset.updatedAt, asset.turn, asset.html, asset.slotImages) {
+    "${asset.id}:${asset.updatedAt}:${asset.turn}:${asset.html.hashCode()}:${asset.slotImages?.images?.size ?: 0}"
+  }
+  val preparedHtml = remember(contentKey) { prepareInlinePanelHtml(asset.html) }
+  val slotImagesJson = remember(contentKey) { asset.slotImages?.toJsonString() }
+
+  AndroidView(
+    modifier = modifier
+      .height(heightDp.coerceIn(110f, 460f).dp)
+      .clip(RoundedCornerShape(16.dp)),
+    factory = { ctx ->
+      InlinePanelWebView(ctx).apply {
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        overScrollMode = View.OVER_SCROLL_NEVER
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
+        isClickable = true
+        isFocusable = true
+        isFocusableInTouchMode = true
+        settings.apply {
+          javaScriptEnabled = true
+          domStorageEnabled = true
+          allowFileAccess = false
+          allowContentAccess = false
+          blockNetworkLoads = true
+          cacheMode = WebSettings.LOAD_NO_CACHE
+          useWideViewPort = true
+          loadWithOverviewMode = false
+          setSupportZoom(false)
+          builtInZoomControls = false
+          displayZoomControls = false
+          mediaPlaybackRequiresUserGesture = false
+        }
+        val hostView = this
+        addJavascriptInterface(
+          object {
+            @JavascriptInterface
+            fun ready(rawHeightDp: Double) {
+              if (!rawHeightDp.isFinite() || rawHeightDp <= 0.0) return
+              hostView.post {
+                val clamped = rawHeightDp.toFloat().coerceIn(110f, 460f)
+                if (abs(heightDp - clamped) >= 4f) heightDp = clamped
+              }
+            }
+
+            @JavascriptInterface
+            fun setDragging(dragging: Boolean) {
+              hostView.interactiveDrag = dragging
+              if (dragging) {
+                hostView.post { hostView.parent?.requestDisallowInterceptTouchEvent(true) }
+              }
+            }
+          },
+          "LiveFloat",
+        )
+        webChromeClient = object : WebChromeClient() {
+          override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
+        }
+        webViewClient = object : WebViewClient() {
+          override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            val url = request?.url?.toString().orEmpty()
+            return !url.startsWith(PANEL_INLINE_BASE_URL)
+          }
+
+          override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+            val url = request?.url?.toString().orEmpty()
+            if (url.startsWith(PANEL_INLINE_BASE_URL) || url.startsWith("data:") || url.startsWith("blob:")) {
+              return null
+            }
+            return WebResourceResponse(
+              "text/plain",
+              "utf-8",
+              403,
+              "Offline",
+              emptyMap(),
+              ByteArrayInputStream(ByteArray(0)),
+            )
+          }
+
+          override fun onPageFinished(view: WebView?, url: String?) {
+            val wv = view ?: return
+            val slots = wv.getTag(0x54414B56) as? String
+            if (!slots.isNullOrBlank()) {
+              wv.evaluateJavascript(
+                "window.__liveFloatPatchImages&&window.__liveFloatPatchImages(JSON.parse(${JSONObject.quote(slots)}));",
+                null,
+              )
+            }
+            wv.evaluateJavascript(
+              "(function(){var b=document.body,d=document.documentElement;return String(Math.ceil(Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0)));})()",
+            ) { raw ->
+              val parsed = raw?.replace("\"", "")?.trim()?.toFloatOrNull()
+              if (parsed != null && parsed > 0f) {
+                val clamped = parsed.coerceIn(110f, 460f)
+                if (abs(heightDp - clamped) >= 4f) heightDp = clamped
+              }
+            }
+          }
+        }
+      }
+    },
+    update = { wv ->
+      wv.setTag(0x54414B56, slotImagesJson)
+      val loadedKey = wv.getTag(0x54414B55) as? String
+      if (loadedKey != contentKey) {
+        wv.setTag(0x54414B55, contentKey)
+        wv.loadDataWithBaseURL(PANEL_INLINE_BASE_URL, preparedHtml, "text/html", "utf-8", null)
+      }
+    },
+    onRelease = { wv ->
+      runCatching {
+        wv.stopLoading()
+        wv.removeJavascriptInterface("LiveFloat")
+        wv.loadUrl("about:blank")
+        wv.destroy()
+      }
+    },
+  )
 }
 
 /**
