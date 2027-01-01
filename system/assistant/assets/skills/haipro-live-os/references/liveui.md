@@ -51,6 +51,17 @@ on a provisioned host if the installed base still needs initialization.
 This tool does not change `content call` methods, their caller policy or their request formats.
 The regular shell remains available for history and undo. Do not share proposal handles across sessions.
 
+## Existing visible controls
+
+On a configured offline emulator the local author can ask the compiler to locate an
+inline event handler on a currently visible control. This lookup does not grant access.
+It uses only unambiguous static test IDs from the active host. The model can choose a
+handler, explore the ordinary source tree or abstain. In the targeted path only that
+handler body may change. A fresh full-file hash, AST block check and isolated test are
+required, followed by explicit publication through the same turn-bound `live_ui` tool.
+No other tool may deliver a declined or unconfirmed proposal. A verified build still
+requires checking the actual interface. This mode does not establish online model access.
+
 ## Local inference on an isolated development emulator
 
 Only an unlocked owner can use `liveui/*`. In an explicitly provisioned, offline emulator

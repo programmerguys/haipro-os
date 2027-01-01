@@ -1,0 +1,84 @@
+{
+  "scope": "isolated checker for unchanged installed TSX, before Java filtering",
+  "path": "src/components/AgentChatScreen.tsx",
+  "hash": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "checker": "e9175708ef9cb5faf9bf8a1138bd13cc5b12cbf736273b0ddcd0a92b95cb1827",
+  "targets": [
+    {
+      "id": "composer-tools",
+      "event": "onPress",
+      "start": 91118,
+      "end": 91198,
+      "cues": [
+        "plus"
+      ],
+      "bindings": [
+        {
+          "prop": "ref",
+          "expr": "input"
+        },
+        {
+          "prop": "value",
+          "expr": "props.draft"
+        },
+        {
+          "prop": "onChangeText",
+          "expr": "props.onDraftChange"
+        }
+      ]
+    },
+    {
+      "id": "message-input",
+      "event": "onFocus",
+      "start": 92712,
+      "end": 92814,
+      "bindings": [
+        {
+          "prop": "ref",
+          "expr": "input"
+        },
+        {
+          "prop": "value",
+          "expr": "props.draft"
+        },
+        {
+          "prop": "onChangeText",
+          "expr": "props.onDraftChange"
+        }
+      ]
+    },
+    {
+      "id": "message-input",
+      "event": "onBlur",
+      "start": 92834,
+      "end": 92887,
+      "bindings": [
+        {
+          "prop": "ref",
+          "expr": "input"
+        },
+        {
+          "prop": "value",
+          "expr": "props.draft"
+        },
+        {
+          "prop": "onChangeText",
+          "expr": "props.onDraftChange"
+        }
+      ]
+    },
+    {
+      "id": "live-talk-start",
+      "event": "onPress",
+      "start": 95857,
+      "end": 95992
+    },
+    {
+      "id": "open-all-tasks",
+      "event": "onPress",
+      "start": 114008,
+      "end": 114069
+    }
+  ],
+  "matchesHost": true
+}

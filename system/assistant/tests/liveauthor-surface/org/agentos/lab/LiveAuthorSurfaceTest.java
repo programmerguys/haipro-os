@@ -39,8 +39,12 @@ public final class LiveAuthorSurfaceTest {
         String two = node("Switch", "next_option", "", "private", "");
         String input = node("EditText", "sampleField", "typed data", "", "")
                 .replace(" clickable=", " focusable=\"true\" clickable=");
-        check(LiveAuthorSurface.controlIds(wrap(one + two + one + input)).equals(
+        check(LiveAuthorSurface.controlIds(wrap(one + two + input)).equals(
                 List.of("first-action", "next_option", "sampleField")), "ordered unique interactive IDs only");
+        check(LiveAuthorSurface.controlIds(wrap(one + two + one + input + one)).equals(
+                List.of("next_option", "sampleField")), "ambiguous visible IDs are omitted");
+        check(LiveAuthorSurface.controlIds(wrap(one + one.replace(" text=", " displayed=\"false\" text=")))
+                .equals(List.of("first-action")), "hidden copy does not shadow a visible control");
         for (String id : List.of("a", "ab", "x".repeat(49), "three-3", "李明", "_bad", "x/y",
                 "email", "credentials", "row-Alice", "account-menu", "message-time-private", "user-message-title",
                 "task-turn-detail", "voice-login", "username", "bot-Alice", "contact-number", "thread-person",
@@ -71,6 +75,8 @@ public final class LiveAuthorSurfaceTest {
             all.append(node("Button", id, "", "", ""));
         }
         check(LiveAuthorSurface.controlIds(wrap(all.toString())).equals(first), "twelve ID limit");
+        check(LiveAuthorSurface.controlIds(wrap(all + node("Button", first.get(0), "", "", "")))
+                .equals(first.subList(1,12)), "duplicate after the limit still invalidates an earlier ID");
         check(LiveAuthorSurface.controlIds(wrap(all + one.replace(APP, "other"))).isEmpty(), "foreign package after limit");
         check(LiveAuthorSurface.controlIds(wrap(one + two.replace(APP, "com.android.inputmethod.latin"))).isEmpty(),
                 "keyboard package invalidates snapshot");

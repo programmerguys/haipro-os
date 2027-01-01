@@ -1,0 +1,86 @@
+{
+  "developmentCase": true,
+  "formalBlindTrial": false,
+  "input": "我经常把订单信息贴进聊天里，发出去之前想把长号码遮一下。把输入框旁边的加号改成一键打码吧。每串连续的数字只保留最后四位，前面的数字每位换成一个星号。四位以内的数字和其他文字都保留原样，改完让我继续编辑，别再弹附件菜单。",
+  "runtime": "liveos-local",
+  "trace": {
+    "schema": "haipro.live-author/1",
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "steps": [
+      {
+        "tool": "target",
+        "step": 1,
+        "inputTokens": 272,
+        "outputTokens": 9,
+        "cachedTokens": 0,
+        "inferenceMs": 2728,
+        "state": "selected",
+        "path": "src/components/AgentChatScreen.tsx",
+        "sourceSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+        "event": "onPress",
+        "targetId": "composer-tools",
+        "originalBodySha256": "395a8a220e8455dcc6e01f1aa379fd306d80a0eb74c36dbbe39f6a8806b25f74"
+      },
+      {
+        "tool": "stop",
+        "step": 2,
+        "inputTokens": 505,
+        "outputTokens": 1,
+        "cachedTokens": 3,
+        "inferenceMs": 4355,
+        "state": "stopped"
+      }
+    ],
+    "phase": "finished",
+    "timings": {
+      "elapsedMs": 12280.354215,
+      "stagesMs": {
+        "MODEL_SETUP": 1067.456959,
+        "LOCATE": 984.098833,
+        "PREPARE": 1037.037417,
+        "MODEL_REQUEST": 9077.057254,
+        "TOOL": 0.669291
+      },
+      "calls": [
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 2056.46121,
+          "durationMs": 4673.72496,
+          "runner": {
+            "elapsed_ms": 2728,
+            "prefill_ms": 2247,
+            "decode_ms": 480
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 7772.822712,
+          "durationMs": 4403.332294,
+          "runner": {
+            "elapsed_ms": 4355,
+            "prefill_ms": 4300,
+            "decode_ms": 55
+          }
+        }
+      ]
+    },
+    "visibleSourceMatches": 6,
+    "visibleHandlers": 3,
+    "beforeBuildId": "hp-3-base"
+  },
+  "afterPlan": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797139724378,
+    "delivered": true,
+    "committed": true
+  },
+  "afterRevision": "factory",
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  },
+  "totalInferenceMs": 7083
+}

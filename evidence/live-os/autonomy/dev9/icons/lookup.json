@@ -1,0 +1,41 @@
+{
+  "scope": "isolated checker on unchanged installed source, before additional Java filters",
+  "fileSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "checker": "f35654a9c677139dc35bb89a96c8039a935c6798012fa11166812336358ae330",
+  "targets": [
+    {
+      "id": "composer-tools",
+      "event": "onPress",
+      "start": 91118,
+      "end": 91198,
+      "cues": [
+        "plus"
+      ]
+    },
+    {
+      "id": "message-input",
+      "event": "onFocus",
+      "start": 92712,
+      "end": 92814
+    },
+    {
+      "id": "message-input",
+      "event": "onBlur",
+      "start": 92834,
+      "end": 92887
+    },
+    {
+      "id": "live-talk-start",
+      "event": "onPress",
+      "start": 95857,
+      "end": 95992
+    },
+    {
+      "id": "open-all-tasks",
+      "event": "onPress",
+      "start": 114008,
+      "end": 114069
+    }
+  ],
+  "matchesHost": true
+}

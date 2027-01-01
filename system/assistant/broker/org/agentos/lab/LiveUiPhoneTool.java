@@ -42,6 +42,19 @@ final class LiveUiPhoneTool {
         boolean invalid() { return revoked || System.nanoTime() - start >= TTL; }
     }
 
+    /** Private cross-check for a locally generated target. The caller must
+     * present the same base, bytes and checked plan that preceded its test.
+     * Never return the stored sources or stamp to a phone tool caller. */
+    static boolean matches(LiveUiActions live,String thread,String turn,String id,
+                           String stamp,String digest,Map<String,String> files) {
+        synchronized (slots) {
+            Slot slot = slots.get(new Owner(live,thread,turn));
+            return slot != null && !slot.invalid() && !slot.publishing && !slot.preparing
+                    && slot.id.equals(id) && slot.plan != null && slot.plan.stamp.equals(stamp)
+                    && slot.plan.digest.equals(digest) && slot.plan.sources.equals(files);
+        }
+    }
+
     static void discardTurn(String thread, String turn) {
         synchronized (slots) {
             slots.entrySet().removeIf(entry -> {

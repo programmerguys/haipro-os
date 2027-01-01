@@ -38,6 +38,27 @@ final class LiveAuthorRepair {
     final boolean callback;
     final String path, operation, prompt;
 
+    // An AST-confirmed original has no failed draft or compiler error.
+    static LiveAuthorRepair selected(String request, LiveAuthorTarget target, String source) throws IOException {
+        int start = target.start();
+        if (start < 0 || target.end() > source.length() || target.end() <= start
+                || !source.substring(start,target.end()).equals(target.body())
+                || source.indexOf(target.body()) != start || source.lastIndexOf(target.body()) != start)
+            throw new IOException("LIVE_UI_WRITE_CONFLICT");
+        return new LiveAuthorRepair(request,target,source);
+    }
+
+    private LiveAuthorRepair(String request, LiveAuthorTarget target, String source) {
+        callback = true;
+        operation = "rewrite";
+        draft = source;
+        path = target.path();
+        lineEnding = source.contains("\r\n") ? "\r\n" : "\n";
+        change = new Change(target.start(),target.body(),target.body(),"",false);
+        examples = null;
+        prompt = LiveAuthorLanguage.selected(request,target);
+    }
+
     static LiveAuthorRepair bind(String request, JSONObject error, String draft, Change change) {
         return bind(request, error, draft, change, null);
     }

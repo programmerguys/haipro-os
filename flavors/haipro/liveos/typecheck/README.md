@@ -16,7 +16,7 @@ python3 "$tool/build.py" --out out/typecheck/arm64
 (cd out/typecheck/arm64 && shasum -a 256 -c SHA256SUMS)
 ```
 
-With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `b3eefab7c41698f54e3a37550febc6e2aad2c9e15990ec05b7ad57dad25010a7`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
+With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `e9175708ef9cb5faf9bf8a1138bd13cc5b12cbf736273b0ddcd0a92b95cb1827`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
 
 ## One request per process
 
@@ -48,6 +48,20 @@ references are hints, not a guarantee of intent.
 Only complete validated names that fit the repair message are passed to the model.
 Member hints are private to the current turn. They do not establish that a proposed edit
 behaves correctly, and do not grant new edit permissions.
+
+## Visible target lookup
+
+A request with an additional `targets` array is a read-only syntax query. Use an
+unchanged TSX file (`before` equals `after`), no `callbackSpan`, and 1–12 unique
+static test IDs. The response adds `targets` with at most 24 records. Each contains
+`id`, `event` and the UTF-16 half-open `start` and `end` of a synchronous
+zero-parameter inline arrow body. The optional `cues` field carries at most four static icon identifiers from immediate
+non-interactive visual children. The optional `bindings` list reports simple attribute
+paths from the nearest unambiguous controlled element in the same block. Both the value
+and writer must be present. A nearby element is a navigation hint, never evidence of
+behavior or permission. The worker does not return JSX or callback source. Ambiguity, spreads and dynamic IDs cause conservative
+omissions. Runtime-generated aliases cannot all be resolved statically. The broker
+must check visibility, the active source hash and the replacement span again.
 
 ## Read-only examples
 

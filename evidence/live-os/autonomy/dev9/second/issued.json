@@ -1,0 +1,9 @@
+{
+  "scope": "fresh second development diagnostic, same host",
+  "issuedAt": "2026-12-13T05:23:25.460629+00:00",
+  "sha256": {
+    "first.txt": "5d91de3e0a254ed21b13adc8b82dd48ab37fec0a3e2567a0cf4d99a81d79c278",
+    "criteria.md": "546a5b3b04dce701e124976e597d5ab5a19e57589b361fc99c671986fdb74eb6",
+    "../freeze.json": "acbf46303ef4571ca6c396bc554518ff04a79767942ed528c75cb8866eb87609"
+  }
+}

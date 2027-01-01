@@ -18,6 +18,11 @@ final class LiveAuthorSession {
     interface Port {
         default LiveAuthorFocus focus(String request) throws Exception { return null; }
         default List<String> controls() throws Exception { return List.of(); }
+        default List<LiveAuthorTarget> targets(List<String> controls) throws Exception { return List.of(); }
+        default JSONObject verifyTarget(LiveAuthorTarget target, String body, String setup,
+                                        String check, String digest) throws Exception {
+            throw new IOException("LIVE_AUTHOR_PHONE_UNCONFIRMED");
+        }
         JSONObject predict(String input, String grammar) throws Exception;
         JSONObject tool(String action, JSONObject args) throws Exception;
         JSONObject preview(Map<String, String> files) throws Exception;
@@ -45,6 +50,7 @@ final class LiveAuthorSession {
     private int lastRejected = -1;
     private final Map<String, LiveAuthorRepair.Change> changes = new HashMap<>();
     private LiveAuthorRepair repair;
+    private LiveAuthorTarget selected;
     private boolean confirmRepair;
     private record Trial(String body, String review, String planDigest, LiveAuthorRepair scope, List<String> observers) {}
     private record FailedTrial(String body, String setup, String check, String outcome, List<String> observers) {}
@@ -57,8 +63,12 @@ final class LiveAuthorSession {
     String execute(String request, String prior) throws Exception {
         if (request.length() > 3200) throw new IOException("LIVE_AUTHOR_REQUEST_TOO_LARGE");
         LiveAuthorFocus focus = port.focus(request);
-        String header = focus == null ? LiveAuthorLanguage.begin(request, prior, port.controls()) : "";
+        List<String> controls = focus == null ? port.controls() : List.of();
+        List<LiveAuthorTarget> targets = focus == null && port.testsCallbacks()
+                ? port.targets(controls) : List.of();
+        String header = focus == null ? LiveAuthorLanguage.begin(request, prior, controls) : "";
         String prompt = focus == null ? header : LiveAuthorLanguage.focus(request, focus.content());
+        if (!targets.isEmpty()) prompt = LiveAuthorLanguage.choose(request,targets);
         String latest = "";
         for (int i = 1; i <= MAX_ACTIONS; i++) {
             // A small model can cycle through unrelated searches even after reading the right code.
@@ -69,7 +79,9 @@ final class LiveAuthorSession {
                 browsing = 0;
             }
             String grammar;
-            if (focus != null) {
+            if (!targets.isEmpty()) {
+                grammar = LiveAuthorLanguage.targetGrammar(targets.size());
+            } else if (focus != null) {
                 grammar = LiveAuthorLanguage.focusGrammar();
             } else if (repair != null) {
                 prompt = repair.prompt;
@@ -131,6 +143,27 @@ final class LiveAuthorSession {
                 if (focus != null || repair != null || confirmRepair)
                     return "这次修改没有发布。我还没能确认修复后的代码符合你的要求，当前版本继续运行。";
                 return "没有发布修改。模型报告的限制为「" + shortText(command.optString("reason"), 220) + "」。";
+            } else if (!targets.isEmpty()) {
+                if ("explore".equals(tool) && command.length()==1) {
+                    port.step(event.put("state","fallback"));
+                    targets = List.of();
+                    prompt = header;
+                    continue;
+                }
+                if (!"target".equals(tool) || command.length()!=2 || !(command.opt("index") instanceof Integer index)
+                        || index < 1 || index > targets.size()) throw new IOException("LIVE_AUTHOR_INVALID_TARGET");
+                selected = targets.get(index-1);
+                targets = List.of();
+                JSONObject read = port.tool("read",new JSONObject().put("path",selected.path()));
+                String source = read.getString("content");
+                if ((read.has("path") && !selected.path().equals(read.opt("path")))
+                        || !selected.hash().equals(read.opt("sha256")) || !selected.hash().equals(sha(source)))
+                    throw new IOException("LIVE_UI_WRITE_CONFLICT");
+                repair = LiveAuthorRepair.selected(request,selected,source);
+                port.step(event.put("state","selected").put("path",selected.path())
+                        .put("sourceSha256",selected.hash()).put("event",selected.event())
+                        .put("targetId",selected.id()).put("originalBodySha256",sha(selected.body())));
+                continue;
             } else if (trial != null) {
                 if (!exercise(command, event)) {
                     String failed = event.getString("state");
@@ -211,7 +244,7 @@ final class LiveAuthorSession {
                 repair = null;
                 confirmRepair = true;
                 port.step(event.put("state", "ok").put("previewDigest", digest));
-                if (retry != null && (boundary == null || !port.testsCallbacks())) return TEST_FAILED;
+                if ((selected != null || retry != null) && (boundary == null || !port.testsCallbacks())) return TEST_FAILED;
                 if (boundary != null && port.testsCallbacks()) {
                     String body = drafts.get(path).substring(boundary.start(), boundary.end());
                     List<String> observers = retry == null
@@ -250,6 +283,7 @@ final class LiveAuthorSession {
                             .put("targetEvidence", receipt.opt("targetEvidence")));
                     return report(receipt);
                 }
+                if (selected != null) throw new IOException("LIVE_AUTHOR_PHONE_UNCONFIRMED");
                 if (receipt.optBoolean("privateRejection")) event.put("privateRejection", true);
                 lastRejected = edits;
                 rejectedEdits.addAll(proposedEdits);
@@ -298,12 +332,35 @@ final class LiveAuthorSession {
                 || !StandardCharsets.UTF_8.newEncoder().canEncode(setup)
                 || !StandardCharsets.UTF_8.newEncoder().canEncode(assertion))
             throw new IOException("LIVE_AUTHOR_INVALID_TEST");
+        String rawSetup = setup;
         setup = LiveAuthorObservers.setup(trial.observers(), setup);
         event.put("observedCalls", trial.observers().size());
         String wire = "LIVEOS-CALLBACK/1\n" + new JSONObject().put("setup",setup)
                 .put("body",trial.body()).put("check",assertion);
         String fixture = sha(new JSONArray().put(setup).put(assertion).toString());
         event.put("fixtureSha256",fixture).put("bodySha256",sha(trial.body())).put("previewDigest",trial.planDigest());
+        if (selected != null) {
+            // The phone tool runs the isolated check and owns the private proposal.
+            // Do not run the test twice, or fall back to another publication path.
+            JSONObject proof = port.verifyTarget(selected,trial.body(),rawSetup,assertion,trial.planDigest());
+            String preflight = ";\n"+setup+"\n;(\n"+assertion+"\n) === false";
+            if (!sha(trial.body()).equals(proof.opt("bodySha256")) || !fixture.equals(proof.opt("fixtureSha256"))
+                    || !sha(preflight).equals(proof.opt("fixtureProbeSha256")))
+                throw new IOException("LIVE_AUTHOR_PHONE_UNCONFIRMED");
+            event.put("toolPath","taku_phone.live_ui").put("fixtureProbeSha256",sha(preflight))
+                    .put("fixtureState",proof.opt("fixtureState"));
+            if (!"passed".equals(proof.opt("fixtureState"))) {
+                port.step(event.put("state","invalid_fixture"));
+                return false;
+            }
+            JSONObject verified = verifyProbeReceipt(sha(wire),new JSONObject().put("sha256",proof.opt("probeSha256"))
+                    .put("status",proof.opt("status")).put("pid",proof.opt("pid"))
+                    .put("isolatedUid",proof.opt("isolatedUid")));
+            String outcome = verified.getString("status");
+            port.step(event.put("state",outcome).put("probeSha256",sha(wire))
+                    .put("isolatedUid",verified.getInt("isolatedUid")).put("pid",verified.getInt("pid")));
+            return "passed".equals(outcome);
+        }
         if (!trial.observers().isEmpty() && retry == null) {
             // Attribute setup or assertion errors to the fixture before giving the
             // author a chance to change a working handler to fit an unusable test.

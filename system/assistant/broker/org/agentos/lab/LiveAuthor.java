@@ -25,6 +25,9 @@ final class LiveAuthor implements LiveAuthorSession.Port {
     private final LiveAuthorTiming timing;
     private String stamp;
     private String previewDigest;
+    private String proposalId;
+    private boolean nativeTarget;
+    private String scannedStamp;
 
     static boolean enabled() {
         if (!LiveAuthorModel.available()) return false;
@@ -64,6 +67,7 @@ final class LiveAuthor implements LiveAuthorSession.Port {
                 throw new IOException(code);
             }
         } finally {
+            LiveUiPhoneTool.discardTurn(thread,turnId);
             LANE.unlock();
         }
     }
@@ -159,6 +163,47 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         } finally { check(); }
     }
 
+    @Override public java.util.List<LiveAuthorTarget> targets(java.util.List<String> controls) throws Exception {
+        if (!testsCallbacks() || !LiveAuthorModel.CHECK_TYPES || controls.isEmpty()) return java.util.List.of();
+        check();
+        try {
+            return timing.time(LOCATE, () -> {
+                // Hints only: snapshot existing files without bootstrapping,
+                // writing or granting later edit rights on an unrelated request.
+                var files = new java.util.LinkedHashMap<String,java.util.List<String>>();
+                for (String hint : controls) {
+                    int space=hint.indexOf(' '), colon=hint.lastIndexOf(':');
+                    if (space<=0 || colon<=space) continue;
+                    String path = hint.substring(space+1,colon);
+                    if (path.endsWith(".tsx"))
+                        files.computeIfAbsent(path,key->new java.util.ArrayList<>()).add(hint.substring(0,space));
+                }
+                if (files.isEmpty()) return java.util.List.of();
+                var snapshot = live.targetSources(thread,files.keySet());
+                if (snapshot == null) return java.util.List.of();
+                scannedStamp = snapshot.stamp();
+                File worker = engine.typeChecker();
+                var choices = new java.util.ArrayList<LiveAuthorTarget>();
+                for (var row : files.entrySet()) {
+                    check();
+                    String path = row.getKey();
+                    String source = snapshot.files().get(path);
+                    String hash = HotPatchSigner.sha256Hex(source.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    JSONObject found = LiveAuthorTypes.targets(worker,this::check,path,source,row.getValue());
+                    choices.addAll(LiveAuthorTarget.resolve(path,hash,source,controls,found));
+                    if (choices.size() >= 12) break;
+                }
+                record.put("visibleHandlers",Math.min(choices.size(),12));
+                return java.util.List.copyOf(choices.subList(0,Math.min(choices.size(),12)));
+            });
+        } catch (InterruptedException stopped) {
+            throw stopped;
+        } catch (Exception unavailable) {
+            check();
+            return java.util.List.of();
+        } finally { check(); }
+    }
+
     @Override public void step(JSONObject item) throws Exception {
         record.getJSONArray("steps").put(item);
         phase(item.optString("tool"));
@@ -233,6 +278,61 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         return result;
     }
 
+    @Override public JSONObject verifyTarget(LiveAuthorTarget target,String body,String setup,String assertion,
+                                             String digest) throws Exception {
+        nativeTarget = true;
+        proposalId = null;
+        check();
+        if (!testsCallbacks() || !digest.equals(previewDigest) || stamp == null || !stamp.equals(scannedStamp))
+            throw new IOException("LIVE_AUTHOR_PHONE_UNCONFIRMED");
+        JSONObject edit = new JSONObject().put("before",target.body()).put("after",body);
+        JSONObject test = new JSONObject().put("setup",setup).put("check",assertion);
+        JSONObject file = new JSONObject().put("path",target.path()).put("expectSha256",target.hash())
+                .put("edits",new JSONArray().put(edit)).put("test",test);
+        JSONObject args = new JSONObject().put("action","preview").put("files",new JSONArray().put(file));
+        phase("testing");
+        record.put("probeApkSha256",LiveAuthorProbe.SHA);
+        JSONObject result = timing.time(CALLBACK_TEST, () -> LiveAuthorPhone.call(thread,record.getString("turnId"),
+                args,cancelled,this::check));
+        check();
+        boolean passed = "checked".equals(result.opt("outcome"));
+        if (!passed && !"test_failed".equals(result.opt("outcome")))
+            throw new IOException("LIVE_AUTHOR_PHONE_UNCONFIRMED");
+        JSONObject checks = passed ? result.getJSONObject("checks") : result;
+        JSONArray tests = checks.getJSONArray("tests");
+        JSONObject report = tests.getJSONObject(0);
+        if (tests.length()!=1 || !target.path().equals(report.opt("path"))
+                || passed != "passed".equals(report.opt("status")))
+            throw new IOException("LIVE_AUTHOR_PHONE_UNCONFIRMED");
+        if (passed) {
+            if (!digest.equals(result.opt("planDigest")) || !"verified".equals(checks.opt("outcome"))
+                    || checks.optInt("typeCheckedFiles")!=1)
+                throw new IOException("LIVE_UI_PLAN_STALE");
+            proposalId = result.getString("proposalId");
+        }
+        return report;
+    }
+
+    private JSONObject deliver(Map<String,String> files) throws Exception {
+        String note = "Local author: " + String.join(", ",files.keySet());
+        if (!nativeTarget) {
+            return live.publishAuthor(thread, stamp, files, note,
+                    () -> cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread),previewDigest);
+        }
+        String turn = record.getString("turnId");
+        String id = proposalId;
+        proposalId = null;
+        if (id == null || !LiveUiPhoneTool.matches(live,thread,turn,id,stamp,previewDigest,files))
+            throw new IOException("LIVE_UI_PLAN_STALE");
+        JSONObject args = new JSONObject().put("action","publish").put("proposalId",id)
+                .put("expectedPlanDigest",previewDigest).put("summary",note.substring(0,Math.min(240,note.length())));
+        record.put("publishTool","taku_phone.live_ui");
+        JSONObject result = LiveAuthorPhone.call(thread,turn,args,cancelled,this::check);
+        if (!previewDigest.equals(result.opt("checkedPlanDigest")))
+            throw new IOException("LIVE_AUTHOR_PHONE_UNCONFIRMED");
+        return result;
+    }
+
     @Override public JSONObject publish(Map<String, String> files, String expect) throws Exception {
         check();
         prepare();
@@ -249,9 +349,7 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         Boolean prior = checkText ? timing.time(BEFORE_CONTROL, () -> LiveAuthorWindow.observe(expect)) : null;
         phase("checking");
         check();
-        JSONObject receipt = timing.time(PUBLISH, () -> live.publishAuthor(thread, stamp, files,
-                "Local author: " + String.join(", ", files.keySet()),
-                () -> cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread), previewDigest));
+        JSONObject receipt = timing.time(PUBLISH, () -> deliver(files));
         if (!"committed".equals(receipt.opt("outcome"))) return receipt;
         String build = receipt.getString("buildId");
         record.put("committedBuildId", build);

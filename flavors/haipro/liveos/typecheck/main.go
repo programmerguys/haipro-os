@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"io/fs"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/compiler"
 	"github.com/microsoft/typescript-go/internal/core"
+	"github.com/microsoft/typescript-go/internal/parser"
 	"github.com/microsoft/typescript-go/internal/scanner"
 	"github.com/microsoft/typescript-go/internal/tsoptions"
 	"github.com/microsoft/typescript-go/internal/vfs/iovfs"
@@ -57,6 +59,7 @@ type finding struct {
 	Member       string        `json:"member,omitempty"`
 }
 type result struct {
+	Targets          *[]target `json:"targets,omitempty"`
 	EffectCalls      []string  `json:"effectCalls,omitempty"`
 	ProbeReady       bool      `json:"probeReady,omitempty"`
 	CallbackVerified bool      `json:"callbackVerified,omitempty"`
@@ -64,7 +67,26 @@ type result struct {
 	Errors           []finding `json:"errors"`
 }
 
-func readInput(r io.Reader) (map[string]string, bool) {
+var controlID = regexp.MustCompile(`^[A-Za-z][A-Za-z_-]{2,47}$`)
+var controlEvent = regexp.MustCompile(`^on[A-Z][A-Za-z0-9_]{0,45}$`)
+var cueName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z_-]{1,39}$`)
+var writeProp = regexp.MustCompile(`^onChange([A-Z][A-Za-z]{0,23})?$`)
+
+type controlBinding struct {
+	Prop string `json:"prop"`
+	Expr string `json:"expr"`
+}
+
+type target struct {
+	ID       string           `json:"id"`
+	Event    string           `json:"event"`
+	Start    int              `json:"start"`
+	End      int              `json:"end"`
+	Cues     []string         `json:"cues,omitempty"`
+	Bindings []controlBinding `json:"bindings,omitempty"`
+}
+
+func readInput(r io.Reader, ids map[string]bool) (map[string]string, bool) {
 	b, err := io.ReadAll(io.LimitReader(r, maxRequest+1))
 	if err != nil || len(b) > maxRequest || !utf8.Valid(b) {
 		return nil, false
@@ -76,6 +98,23 @@ func readInput(r io.Reader) (map[string]string, bool) {
 	data := map[string]string{}
 	for d.More() {
 		k, err := d.Token()
+		if err == nil && k == "targets" {
+			if tok, err := d.Token(); err != nil || tok != json.Delim('[') || len(ids) != 0 {
+				return nil, false
+			}
+			for d.More() {
+				token, err := d.Token()
+				id, ok := token.(string)
+				if err != nil || !ok || !controlID.MatchString(id) || ids[id] || len(ids) >= 12 {
+					return nil, false
+				}
+				ids[id] = true
+			}
+			if tok, err := d.Token(); err != nil || tok != json.Delim(']') || len(ids) == 0 {
+				return nil, false
+			}
+			continue
+		}
 		if err != nil || (k != "path" && k != "before" && k != "after" && k != "callbackSpan") {
 			return nil, false
 		}
@@ -106,6 +145,9 @@ func readInput(r io.Reader) (map[string]string, bool) {
 		return nil, false
 	}
 	p := data["path"]
+	if len(ids) != 0 && (data["before"] != data["after"] || path.Ext(p) != ".tsx" || data["callbackSpan"] != "") {
+		return nil, false
+	}
 	if !fs.ValidPath(p) || len(p) > 512 || strings.ContainsAny(p, ":\\\x00\r\n") || (path.Ext(p) != ".ts" && path.Ext(p) != ".tsx") {
 		return nil, false
 	}
@@ -684,6 +726,315 @@ func effectCalls(c *checker.Checker, source *ast.SourceFile, fn *ast.Node) []str
 	return paths
 }
 
+func probeArrow(n *ast.Node) bool {
+	if n == nil || !ast.IsArrowFunction(n) || n.Body() == nil || ast.IsAsyncFunction(n) || len(n.Parameters()) != 0 {
+		return false
+	}
+	var ambient ast.Visitor
+	ambient = func(q *ast.Node) bool {
+		return q.Kind == ast.KindThisKeyword || q.Kind == ast.KindSuperKeyword || q.Kind == ast.KindMetaProperty ||
+			(ast.IsIdentifier(q) && q.Text() == "arguments") || q.ForEachChild(ambient)
+	}
+	return !ambient(n.Body())
+}
+
+// Only a direct, non-interactive visual leaf may describe its parent.
+// Never collect a label, JSX text, descendants or expression-derived names.
+func visualCues(attrs *ast.Node) []string {
+	open := attrs.Parent
+	if !ast.IsJsxOpeningElement(open) || !ast.IsJsxElement(open.Parent) {
+		return nil
+	}
+	var cues []string
+	seen := map[string]bool{}
+children:
+	for _, child := range open.Parent.AsJsxElement().Children.Nodes {
+		var tag, properties *ast.Node
+		switch {
+		case ast.IsJsxSelfClosingElement(child):
+			element := child.AsJsxSelfClosingElement()
+			tag, properties = element.TagName, element.Attributes
+		case ast.IsJsxElement(child) && len(child.AsJsxElement().Children.Nodes) == 0:
+			element := child.AsJsxElement().OpeningElement.AsJsxOpeningElement()
+			tag, properties = element.TagName, element.Attributes
+		default:
+			continue
+		}
+		if !ast.IsIdentifier(tag) || strings.EqualFold(tag.Text(), "Text") {
+			continue
+		}
+		// Validate all attributes before admitting even one cue. A trailing
+		// spread or event binding could change the child's role or identity.
+		names := map[string]bool{}
+		var values []string
+		for _, attr := range properties.AsJsxAttributes().Properties.Nodes {
+			if !ast.IsJsxAttribute(attr) || !ast.IsIdentifier(attr.Name()) {
+				continue children
+			}
+			key := attr.Name().Text()
+			if names[key] || key == "testID" || strings.HasPrefix(key, "on") {
+				continue children
+			}
+			names[key] = true
+			value := attr.AsJsxAttribute().Initializer
+			if key == "name" || key == "icon" || key == "iconName" {
+				if value == nil || !ast.IsStringLiteral(value) || !cueName.MatchString(value.Text()) {
+					continue children
+				}
+				values = append(values, value.Text())
+			} else if value != nil && !ast.IsStringLiteral(value) {
+				if !ast.IsJsxExpression(value) {
+					continue children
+				}
+				js := value.AsJsxExpression()
+				x := js.Expression
+				if js.DotDotDotToken != nil || x == nil || !(ast.IsNumericLiteral(x) || x.Kind == ast.KindTrueKeyword || x.Kind == ast.KindFalseKeyword) {
+					continue children
+				}
+			}
+		}
+		for _, cue := range values {
+			if !seen[cue] {
+				seen[cue] = true
+				cues = append(cues, cue)
+				if len(cues) == 4 {
+					return cues
+				}
+			}
+		}
+	}
+	return cues
+}
+
+type controlSite struct {
+	scope    *ast.Node
+	from, to int
+	bindings []controlBinding
+}
+
+// Capture a literal identifier path only; even parenthesized expressions,
+// optional chains, computed keys and token-splicing comments are excluded.
+func bindingPath(file *ast.SourceFile, attr *ast.Node) string {
+	value := attr.AsJsxAttribute().Initializer
+	if value == nil || !ast.IsJsxExpression(value) {
+		return ""
+	}
+	js := value.AsJsxExpression()
+	if js.DotDotDotToken != nil || js.Expression == nil {
+		return ""
+	}
+	var parts [4]string
+	n := js.Expression
+	for i := len(parts) - 1; i >= 0; i-- {
+		token := n
+		if ast.IsPropertyAccessExpression(n) && n.AsPropertyAccessExpression().QuestionDotToken == nil {
+			token = n.Name()
+		}
+		if !ast.IsIdentifier(token) || !hintName(token.Text()) {
+			return ""
+		}
+		switch token.Text() {
+		case "globalThis", "eval", "arguments", "constructor", "prototype", "undefined", "NaN", "Infinity":
+			return ""
+		}
+		parts[i] = token.Text()
+		if token == n {
+			path := strings.Join(parts[i:], ".")
+			from := scanner.GetTokenPosOfNode(value, file, false)
+			if len(path) <= 96 && strings.TrimSpace(file.Text()[from+1:value.End()-1]) == path {
+				return path
+			}
+			return ""
+		}
+		n = n.AsPropertyAccessExpression().Expression
+	}
+	return ""
+}
+
+func controlled(file *ast.SourceFile, attrs *ast.Node) *controlSite {
+	if !ast.IsIdentifier(attrs.Parent.TagName()) || ast.GetContainingFunction(attrs) == nil {
+		return nil
+	}
+	site := &controlSite{scope: ast.GetEnclosingBlockScopeContainer(attrs)}
+	hasValue, hasWriter := false, false
+	for _, attr := range attrs.AsJsxAttributes().Properties.Nodes {
+		prop := attr.Name().Text()
+		switch prop {
+		case "ref":
+		case "value", "checked", "selected", "text", "selectedValue", "selectedIndex", "isChecked", "isSelected":
+			hasValue = true
+		default:
+			if !writeProp.MatchString(prop) && prop != "onValueChange" && prop != "onSelect" {
+				continue
+			}
+			hasWriter = true
+		}
+		// Up to 6 ASCII pairs of 32 + 96 bytes keep even 24 fully
+		// populated targets below the broker's 32 KiB reply limit.
+		expr := bindingPath(file, attr)
+		if expr == "" || len(site.bindings) == 6 {
+			return nil
+		}
+		if len(site.bindings) == 0 {
+			site.from = scanner.GetTokenPosOfNode(attr, file, false)
+		}
+		site.bindings = append(site.bindings, controlBinding{prop, expr})
+		site.to = attr.End()
+	}
+	if !hasValue || !hasWriter {
+		return nil
+	}
+	return site
+}
+
+func nearbyBindings(sites []*controlSite, scope *ast.Node, at int) []controlBinding {
+	var best []controlBinding
+	distance := 1801
+	for _, site := range sites {
+		if site.scope != scope || site.from < at-1800 || site.to > at+1800 {
+			continue
+		}
+		d := max(0, site.from-at, at-site.to)
+		if d < distance {
+			best, distance = site.bindings, d
+		} else if d == distance {
+			best = nil
+		}
+	}
+	return best
+}
+
+// Parse only the unchanged installed file. Count IDs even on unusable tags so
+// a second declaration cannot make an ambiguous ID look unique.
+func locateTargets(text string, ids map[string]bool) result {
+	file := parser.ParseSourceFile(ast.SourceFileParseOptions{FileName: "/input.tsx", Path: "/input.tsx"}, text, core.ScriptKindTSX)
+	if len(file.Diagnostics()) != 0 || len(file.JSDiagnostics()) != 0 {
+		return result{Errors: []finding{}}
+	}
+	counts := map[string]int{}
+	// A braced value is never a target. An explicit alternative matching an
+	// ID would still make a literal occurrence ambiguous.
+	var countAlternatives ast.Visitor
+	countAlternatives = func(n *ast.Node) bool {
+		if (ast.IsStringLiteral(n) || ast.IsNoSubstitutionTemplateLiteral(n)) && ids[n.Text()] {
+			counts[n.Text()]++
+		}
+		if ast.IsJsxAttributes(n) || ast.IsFunctionLike(n) {
+			return false
+		}
+		return n.ForEachChild(countAlternatives)
+	}
+	var candidates []target
+	var sites []*controlSite
+	scopes := map[int]*ast.Node{}
+	var visit ast.Visitor
+	visit = func(n *ast.Node) bool {
+		// A literal outside a direct JSX attribute can be the source of an
+		// alias, including a conditional return or a variable declared after
+		// the component. Prefer ordinary exploration to guessing its identity.
+		if (ast.IsStringLiteral(n) || ast.IsNoSubstitutionTemplateLiteral(n)) &&
+			!ast.IsJsxAttribute(n.Parent) && ids[n.Text()] {
+			counts[n.Text()]++
+		}
+		if ast.IsJsxAttributes(n) {
+			attrs := n.AsJsxAttributes().Properties.Nodes
+			id := ""
+			names := map[string]bool{}
+			usable := true
+			for _, attr := range attrs {
+				if ast.IsJsxSpreadAttribute(attr) {
+					attr.ForEachChild(countAlternatives)
+					usable = false
+					continue
+				}
+				if !ast.IsJsxAttribute(attr) || !ast.IsIdentifier(attr.Name()) {
+					usable = false
+					continue
+				}
+				name := attr.Name().Text()
+				if names[name] {
+					usable = false
+				}
+				names[name] = true
+				value := attr.AsJsxAttribute().Initializer
+				if name != "testID" || value == nil {
+					continue
+				}
+				if ast.IsStringLiteral(value) {
+					id = value.Text()
+					if ids[id] {
+						counts[id]++
+					} else if decoded := html.UnescapeString(id); ids[decoded] {
+						// A JSX entity may produce the same runtime ID. Only
+						// raw static names can be offered as edit targets.
+						counts[decoded]++
+					}
+				} else if ast.IsJsxExpression(value) {
+					value.ForEachChild(countAlternatives)
+				}
+			}
+			if usable {
+				if site := controlled(file, n); site != nil {
+					sites = append(sites, site)
+				}
+			}
+			if usable && ids[id] && counts[id] == 1 {
+				cues := visualCues(n)
+				for _, attr := range attrs {
+					event := attr.Name().Text()
+					value := attr.AsJsxAttribute().Initializer
+					if !controlEvent.MatchString(event) || value == nil || !ast.IsJsxExpression(value) {
+						continue
+					}
+					js := value.AsJsxExpression()
+					if js.DotDotDotToken != nil || !probeArrow(js.Expression) {
+						continue
+					}
+					body := js.Expression.Body()
+					start := scanner.GetTokenPosOfNode(body, file, false)
+					if body.End() <= start || body.End()-start > 4*2600 {
+						continue
+					}
+					scopes[start] = ast.GetEnclosingBlockScopeContainer(n)
+					candidates = append(candidates, target{ID: id, Event: event, Start: start, End: body.End(), Cues: cues})
+					if len(candidates) > 24 {
+						return true
+					}
+				}
+			}
+		}
+		return n.ForEachChild(visit)
+	}
+	if file.ForEachChild(visit) {
+		return result{Errors: []finding{}}
+	}
+	// Convert byte offsets in one pass. The body of an outer arrow may
+	// contain another element, so their endpoint order can be interleaved.
+	points := make([]int, 0, 2*len(candidates))
+	for _, candidate := range candidates {
+		points = append(points, candidate.Start, candidate.End)
+	}
+	sort.Ints(points)
+	offsets := map[int]int{}
+	from, units := 0, 0
+	for _, point := range points {
+		for _, r := range text[from:point] {
+			units += utf16.RuneLen(r)
+		}
+		offsets[point] = units
+		from = point
+	}
+	selected := []target{}
+	for _, candidate := range candidates {
+		candidate.Bindings = nearbyBindings(sites, scopes[candidate.Start], candidate.Start)
+		candidate.Start, candidate.End = offsets[candidate.Start], offsets[candidate.End]
+		if counts[candidate.ID] == 1 && candidate.End-candidate.Start <= 2600 {
+			selected = append(selected, candidate)
+		}
+	}
+	return result{OK: true, Errors: []finding{}, Targets: &selected}
+}
+
 // Require the entire new splice to coincide with one parsed block. Converting
 // only at rune boundaries prevents a span from bisecting a UTF-16 pair.
 func verifyCallback(source *ast.SourceFile, raw string, c *checker.Checker, out *result) bool {
@@ -724,12 +1075,7 @@ func verifyCallback(source *ast.SourceFile, raw string, c *checker.Checker, out 
 		}
 		if ast.IsArrowFunction(n) && n.Body() != nil && ast.IsBlock(n.Body()) && n.Body().End() == hi && scanner.GetTokenPosOfNode(n.Body(), source, false) == lo {
 			// A bare-body fixture cannot model a caller, event parameters or a promise.
-			var ambient ast.Visitor
-			ambient = func(q *ast.Node) bool {
-				return q.Kind == ast.KindThisKeyword || q.Kind == ast.KindSuperKeyword || q.Kind == ast.KindMetaProperty ||
-					(ast.IsIdentifier(q) && q.Text() == "arguments") || q.ForEachChild(ambient)
-			}
-			out.ProbeReady = !ast.IsAsyncFunction(n) && len(n.Parameters()) == 0 && !ambient(n.Body())
+			out.ProbeReady = probeArrow(n)
 			if out.ProbeReady {
 				out.EffectCalls = effectCalls(c, source, n)
 			}
@@ -914,9 +1260,13 @@ func check(r io.Reader) (answer result) {
 			answer = bad
 		}
 	}()
-	fields, ok := readInput(r)
+	ids := map[string]bool{}
+	fields, ok := readInput(r, ids)
 	if !ok || !bundled.Embedded {
 		return bad
+	}
+	if len(ids) != 0 {
+		return locateTargets(fields["before"], ids)
 	}
 	file := "input" + path.Ext(fields["path"])
 	counts := map[identity]int{}

@@ -410,6 +410,29 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
         } finally { lock.unlock(); }
     }
 
+    record AuthorSources(String stamp, Map<String,String> files) {}
+
+    /** Resolve all requested text against the same confirmed, draft-free snapshot.
+     * Do not expose someone else's uncommitted source to the model for navigation. */
+    AuthorSources targetSources(String caller, Set<String> paths) throws Exception {
+        if (paths.isEmpty() || paths.size() > 12 || !lock.tryLock()) return null;
+        try {
+            if (!loaded || kit == null || kitError != null) return null;
+            JSONObject hp = config.hotPatch.status(caller);
+            requireIdle(hp);
+            Map<String,byte[]> snapshot = workspace().snapshot();
+            String stamp = authorStamp(caller,kit,hp,snapshot);
+            Map<String,String> result = new TreeMap<>();
+            int bytes = 0;
+            for (String path : paths) {
+                byte[] source = snapshot.get(path);
+                if (!path.endsWith(".tsx") || source == null || (bytes+=source.length)>2*1024*1024) return null;
+                result.put(path,utf8(path,source));
+            }
+            return new AuthorSources(stamp,Map.copyOf(result));
+        } finally { lock.unlock(); }
+    }
+
     /** Cheap negative path for follow-ups. Never load or restore missing state for a hint.
      * Only a unique hit warrants checking the entire owner workspace for pending edits. */
     LiveAuthorFocus authorFocus(String caller, String request) throws Exception {

@@ -1,0 +1,10 @@
+{
+  "scope": "offline AVD development-only holdout, not an official blind trial",
+  "frozenAt": "2026-12-13T05:18:56.246772+00:00",
+  "hashes": {
+    "artifacts": "0244d6f65145ef83bead4c331bd9bece5bd468344191232998412a7d9d88ba43",
+    "checker": "2602a0cc2bb7b4c619774d10b49cccaa5a9a0cd1915451329411ad825bdc24c8",
+    "probe": "9d39fa54f1bbf37d3651afabcc62270f384d5072b527bafa08aff46328606540",
+    "runner": "7218bb9ce3f46110f192286c08e44a6d07ee973b46d6c47e52cd99b61cb80aa7"
+  }
+}

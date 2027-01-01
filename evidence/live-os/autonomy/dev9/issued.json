@@ -1,0 +1,9 @@
+{
+  "scope": "fresh development diagnostic",
+  "issuedAt": "2026-12-13T05:19:58.031105+00:00",
+  "sha256": {
+    "first.txt": "c3926a5f499a6a84dd24bec63b2edbdd0e19b00360d9a096589692e4f7ac1cf0",
+    "criteria.md": "07af6a2765fa02159f5e466493ace8988e1df620db6fdab681e0683cce2f6fa0",
+    "freeze.json": "acbf46303ef4571ca6c396bc554518ff04a79767942ed528c75cb8866eb87609"
+  }
+}

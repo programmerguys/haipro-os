@@ -59,13 +59,15 @@ final class LiveUiPhoneChecks implements LiveUiPhoneTool.Checks {
             // No user-supplied code runs in the privileged tool. Test a false
             // initial assertion in another disposable process before invocation.
             String initial = ";\n"+setup+"\n;(\n"+check+"\n) === false";
-            String start = run(initial,guard);
-            report.put("fixtureState",start);
+            String start = run(initial,guard).getString("status");
+            report.put("fixtureState",start).put("fixtureProbeSha256",digest(initial));
             if (!"passed".equals(start)) return failed(reports);
             String wire = "LIVEOS-CALLBACK/1\n"+new JSONObject()
                     .put("setup",setup).put("body",body).put("check",check);
-            String status = run(wire,guard);
-            report.put("status",status).put("probeSha256",digest(wire));
+            JSONObject response = run(wire,guard);
+            String status = response.getString("status");
+            report.put("status",status).put("probeSha256",digest(wire))
+                    .put("pid",response.getInt("pid")).put("isolatedUid",response.getInt("isolatedUid"));
             if (!"passed".equals(status)) return failed(reports);
         }
         int count = checked.getInt("typeCheckedFiles");
@@ -81,7 +83,7 @@ final class LiveUiPhoneChecks implements LiveUiPhoneTool.Checks {
         return HotPatchSigner.sha256Hex(text.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String run(String wire, LiveAuthorTypes.Guard guard) throws Exception {
+    private static JSONObject run(String wire, LiveAuthorTypes.Guard guard) throws Exception {
         guard.check();
         byte[] input = wire.getBytes(StandardCharsets.UTF_8);
         if (input.length > 65536) throw new IOException("LIVE_AUTHOR_LIMIT");
@@ -90,6 +92,6 @@ final class LiveUiPhoneChecks implements LiveUiPhoneTool.Checks {
         // the protected, root-only model directory.
         JSONObject result = LiveAuthorProbe.run(TaskBroker.ROOT,input);
         guard.check();
-        return LiveAuthorSession.verifyProbeReceipt(digest(wire),result).getString("status");
+        return LiveAuthorSession.verifyProbeReceipt(digest(wire),result);
     }
 }

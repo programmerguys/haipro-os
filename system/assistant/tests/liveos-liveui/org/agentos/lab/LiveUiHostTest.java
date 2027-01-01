@@ -66,6 +66,8 @@ public final class LiveUiHostTest {
         kitInstall();
         familySeam();
         LiveAuthorSessionTest.run();
+        LiveAuthorTargetTest.run();
+        LiveAuthorTargetSessionTest.run();
         LiveAuthorRepairTest.run();
         LiveAuthorFocusTest.run(esbuild, esbuildSha);
         LiveAuthorSubstitutionTest.run();

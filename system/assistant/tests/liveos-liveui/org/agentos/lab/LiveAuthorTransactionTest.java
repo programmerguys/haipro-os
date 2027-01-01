@@ -39,6 +39,9 @@ final class LiveAuthorTransactionTest {
             LiveUiHistoryHostTest.deploy(rig, esbuild, esbuildSha);
             String start = rig.liveui.authorStamp(CALLER);
             check(start.matches("[0-9a-f]{64}"), "author stamp is an opaque state digest");
+            var targets = rig.liveui.targetSources(CALLER,java.util.Set.of(CARD_FILE));
+            eq(start,targets.stamp(),"target snapshot can start on factory");
+            eq(content(rig,CARD_FILE),targets.files().get(CARD_FILE),"confirmed source only");
             Map<String, byte[]> factory = workspace(rig);
             long initial = rig.appMaxIndex();
             rejects("LIVE_UI_ARG_INVALID", () -> publish(rig, start, Map.of()));
@@ -144,6 +147,7 @@ final class LiveAuthorTransactionTest {
                 rig.write(path, old + "// owner draft\n");
                 Map<String, byte[]> draft = workspace(rig);
                 rejects("LIVE_AUTHOR_DRAFT_EXISTS", () -> rig.liveui.authorStamp(CALLER));
+                rejects("LIVE_AUTHOR_DRAFT_EXISTS", () -> rig.liveui.targetSources(CALLER,java.util.Set.of(CARD_FILE)));
                 rejects("LIVE_AUTHOR_DRAFT_EXISTS", () -> rig.liveui.previewAuthor(CALLER, stamp, two, () -> false));
                 rejects("LIVE_AUTHOR_DRAFT_EXISTS", () -> publish(rig, stamp, Map.of(CARD_FILE, CARD)));
                 assertUnchanged(rig, draft, pairIndex, thirdRev, "existing owner draft " + path);

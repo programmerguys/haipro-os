@@ -30,7 +30,33 @@ class SemanticCheck(unittest.TestCase):
                         self.assertRegex(segment, r'^[a-zA-Z_$][a-zA-Z0-9_$]{0,47}$')
                         self.assertFalse(segment.startswith('__'))
                         self.assertNotIn(segment, ('constructor', 'prototype', 'globalThis', 'eval'))
-            if 'callbackVerified' in response:
+            if 'targets' in response:
+                self.assertLessEqual(len(proc.stdout), 32768)
+                self.assertEqual(set(response), {'ok', 'errors', 'targets'})
+                self.assertTrue(response['ok'])
+                self.assertEqual(response['errors'], [])
+                self.assertLessEqual(len(response['targets']), 24)
+                request = json.loads(payload)
+                for row in response['targets']:
+                    self.assertEqual(set(row) - {'cues', 'bindings'}, {'id', 'event', 'start', 'end'})
+                    if 'bindings' in row:
+                        self.assertTrue(2 <= len(row['bindings']) <= 6)
+                        for binding in row['bindings']:
+                            self.assertEqual(set(binding), {'prop','expr'})
+                            self.assertLessEqual(len(binding['prop']),32)
+                            self.assertLessEqual(len(binding['expr']),96)
+                            self.assertRegex(binding['expr'],r'^[A-Za-z_$][A-Za-z0-9_$]{0,47}(\.[A-Za-z_$][A-Za-z0-9_$]{0,47}){0,3}$')
+                    if 'cues' in row:
+                        self.assertIsInstance(row['cues'], list)
+                        self.assertTrue(1 <= len(row['cues']) <= 4)
+                        self.assertEqual(len(row['cues']), len(set(row['cues'])))
+                        for cue in row['cues']:
+                            self.assertRegex(cue, r'^[a-zA-Z][a-zA-Z_-]{1,39}$')
+                    self.assertIn(row['id'], request['targets'])
+                    self.assertRegex(row['event'], r'^on[A-Z][A-Za-z0-9_]{0,45}$')
+                    self.assertTrue(0 <= row['start'] < row['end'] <= len(request['before'].encode('utf-16-le'))//2)
+                    self.assertLessEqual(row['end']-row['start'], 2600)
+            elif 'callbackVerified' in response:
                 self.assertIs(response['callbackVerified'], True)
                 self.assertIn('callbackSpan', json.loads(payload))
             else:
@@ -63,6 +89,153 @@ class SemanticCheck(unittest.TestCase):
 
     def request(self, before='', after='', path='src/example.tsx'):
         return self.invoke(json.dumps(dict(path=path, before=before, after=after)).encode())
+
+    def locate(self, text, ids, **extra):
+        data = dict(path='src/Panel.tsx', before=text, after=text, targets=ids)
+        data.update(extra)
+        return self.invoke(json.dumps(data).encode())
+
+    def binding_target(self, surroundings):
+        text = 'function render(m:any){' + surroundings.replace('@@', '<Tile testID="flag" onTap={()=>go()} />') + '}'
+        return self.locate(text,['flag'])['targets'][0].get('bindings')
+
+    def test_controlled_bindings_keep_order_and_closest_pair(self):
+        near = '<Choice onSelect={m.actions.pick} ref={widget} selected={m.state.item} color={other}/>'
+        far = '<Switch checked={oldFlag} onValueChange={setOldFlag}/>'
+        room = ' '*300
+        pair = [{'prop':'onSelect','expr':'m.actions.pick'}, {'prop':'ref','expr':'widget'},
+                {'prop':'selected','expr':'m.state.item'}]
+        for text in ['return <>'+far+room+'@@'+near+'</>', 'return <>'+near+'@@'+room+far+'</>',
+                     'const a = @@; const b = '+near+';']:
+            self.assertEqual(self.binding_target(text),pair)
+        self.assertEqual(self.binding_target('return <>@@'+far+'</>'),
+                         [{'prop':'checked','expr':'oldFlag'}, {'prop':'onValueChange','expr':'setOldFlag'}])
+        self.assertEqual(self.binding_target('return <>@@<Box text={doc.body} onChangeBody={doc.write}/></>'),
+                         [{'prop':'text','expr':'doc.body'}, {'prop':'onChangeBody','expr':'doc.write'}])
+
+    def test_controlled_bindings_never_cross_scope_or_distance(self):
+        other = '<Choice onChange={assign} value={old}/>'
+        for code in ['const action=@@; function nested(){return '+other+'}',
+                     'const action=@@; const nested=()=>'+other+';',
+                     'const action=@@; if(flag){const other='+other+';}',
+                     'if (flag){const action=@@;} const nested='+other+';',
+                     'return <>@@'+(' '*1801)+other+'</>']:
+            self.assertIsNone(self.binding_target(code))
+        self.assertNotIn('bindings', self.locate(
+            'const view=<><Tile testID="flag" onTap={()=>go()}/>'+other+'</>', ['flag'])['targets'][0])
+
+    def test_controlled_bindings_exclude_uncertain_values_and_unpaired_tags(self):
+        for attrs in ['value={x}', 'selected={x} onClick={fn}', 'onChange={fn}',
+                      'value={x} onChange={fn} {...extra}', 'text={x} text={y} onSelect={fn}',
+                      'value={x} onChange={fn} onChange={other}', 'value={x} onChange={v=>save(v)}',
+                      'text={x} onChange={optional?.write}', 'value={x} onChange={writer.bind(ctx)}',
+                      'value={x} onChange={cb} ref={el=>bind(el)}',
+                      'ref={box} value={x} text={txt} selected={ok} checked={yes} onSelect={fn} onChange={foo}']:
+            self.assertIsNone(self.binding_target('return <>@@<Box '+attrs+'/></>'), attrs)
+        for value in ['"literal"', '{"string"}', '{`value`}', '{foo()}', '{obj[x]}', '{x.y.z.a.b}',
+                      '{x.prototype.name}', '{a.__proto__}', '{a.constructor}', '{false}', '{undefined}',
+                      '{this.x}', '{a /* note */.b}', '{a'+('a'*48)+'}', '{x ? a : b}']:
+            self.assertIsNone(self.binding_target('return <>@@<Box value='+value+' onChange={writer}/></>'),value)
+        self.assertIsNone(self.binding_target('return <>@@<One value={x}/><Two onChange={set}/></>'))
+
+    def test_target_static_visual_cues(self):
+        source = ('const view=<><Tile testID="panel" onActivate={()=>go()} onClose={()=>hide()}>'
+                  '<Glyph name="compass" size={18}/><Badge icon="top-left"></Badge>'
+                  '<Glyph name="compass"/><Mark iconName="Light_blue"/>'
+                  '<Mark name="moon"/><Glyph name="overflow"/></Tile>'
+                  '<Tile testID="other" onActivate={()=>alt()}><Glyph icon="flower"/></Tile></>')
+        rows = self.locate(source,['panel','other'])['targets']
+        for row in rows[:2]:
+            self.assertEqual(row['cues'], ['compass','top-left','Light_blue','moon'])
+        self.assertEqual(rows[2]['cues'], ['flower'])
+
+    def test_target_cues_do_not_cross_control_or_content_boundaries(self):
+        source = ('const view=<><Glyph icon="before"/><Tile testID="panel" name="parent" onTap={()=>go()}>'
+                  'text <Text name="content">secret</Text><Text iconName="label"/>'
+                  '<Mark accessibilityLabel="private"/>{/* <Glyph icon="comment"/> */}'
+                  '<Box><Glyph icon="descendant"/></Box>{flag && <Glyph icon="conditional"/>}'
+                  '<Mark name="nested" testID="child" /><Box testID="inner" onTap={()=>use()}>'
+                  '<Glyph name="independent"/></Box><Glyph name="interactive" onPress={work}/>'
+                  '</Tile><Glyph name="after"/></>')
+        rows = self.locate(source,['panel','inner'])['targets']
+        self.assertNotIn('cues', rows[0])
+        self.assertEqual(rows[1]['cues'], ['independent'])
+
+    def test_target_cues_ignore_overrides_and_dynamic_values(self):
+        for attrs in ['name="guess" {...props}', '{...props} icon="early"', 'name="one" name="two"',
+                      'name={state}', 'iconName={"literal"}', 'icon={`literal`}',
+                      'name={"a"+"b"}', 'icon={ok ? "true" : "false"}', 'name="ab" size={options.size}',
+                      'name="active" onTap={()=>tap()}', 'name="xx" testID={id}', 'iconName="xx" icon={other}',
+                      'name="x"', 'icon="1ok"', 'name="p1"', 'name="a b"', 'iconName="a&#45;b"',
+                      'name="' + 'a'*41 + '"']:
+            with self.subTest(attrs=attrs):
+                source = ('const v=<Tile testID="panel" onTap={()=>go()}>'
+                          '<Glyph '+attrs+'/><Badge icon="plain"/></Tile>')
+                self.assertEqual(self.locate(source,['panel'])['targets'][0]['cues'], ['plain'])
+
+    def test_target_body_utf16_and_event_identity(self):
+        text = ('const label="🚴";\r\nconst panel=<Tile onTap={() => /* note */ open("🚲")}'
+                ' testID="card-title" style={style} onChange={()=>{\r\n refresh();\r\n}} />;'
+                "const other=<Row testID='next-item' onClick={() => (done())}></Row>")
+        items = self.locate(text, ['card-title','next-item','absent'])['targets']
+        recovered = [(row['id'], row['event'],text.encode('utf-16-le')[
+            2*row['start']:2*row['end']].decode('utf-16-le')) for row in items]
+        self.assertEqual(recovered, [('card-title','onTap','open("🚲")'),
+                                     ('card-title','onChange','{\r\n refresh();\r\n}'),
+                                     ('next-item','onClick','(done())')])
+
+    def test_target_rejects_ambiguous_or_dynamic_tags(self):
+        ok = '<Widget testID="sound" onToggle={()=>apply()}/>'
+        for alias in ['const key="sound";', 'const key=(function(){return "sound"})();', 'const key=`sound`;']:
+            view = 'const view=<>{flag && '+ok+'}<Other testID={key} onToggle={()=>other()}/></>;'
+            for text in [alias + view, view + alias]:
+                self.assertEqual(self.locate(text,['sound'])['targets'],[])
+        for attrs in ['testID={key}', 'testID={"sound"}', 'testID={`sound`}',
+                      'testID="sound" testID="another"', 'testID="other" testID="sound"',
+                      'testID="sound" {...attrs}', '{...p} testID="sound"',
+                      'testID="sound" onToggle={alternative}']:
+            text = 'const x=<Widget ' + attrs + ' onToggle={()=>apply()}/>;'
+            self.assertEqual(self.locate(text,['sound'])['targets'],[])
+        for other in ['testID="sound"', 'testID="sound" {...more}', 'testID={"sound"}',
+                      'testID={`sound`}', 'testID={flag ? "sound" : "other"}',
+                      'testID="s&#111;und"', '{...{testID:"sound"}}']:
+            text = 'const v=<>' + ok + '<View '+other+'/></>;'
+            self.assertEqual(self.locate(text,['sound'])['targets'],[])
+        text = 'const literal=\'' + ok + '\'; // ' + ok + '\n/* '+ok+' */'
+        self.assertEqual(self.locate(text,['sound'])['targets'],[])
+
+    def test_target_rejects_non_direct_handlers_and_excess(self):
+        for expr in ['clicked', 'obj.clicked', '(e)=>use(e)', 'async ()=>{}',
+                     '() => this.ok()', '()=>arguments[0]', '()=>super.run()',
+                     'function(){}', 'enabled ? ()=>open() : backup', 'wrap(()=>run())',
+                     '()=>{'+(' '*2600)+'}', '(()=>{}) as any']:
+            source = 'const view=<Tile testID="row" onTap={'+expr+'}/>;'
+            self.assertEqual(self.locate(source,['row'])['targets'],[],expr)
+        for name in ['press', 'ontap', 'on', 'on-Hit', 'onTap.more', 'on'+('Z'*47)]:
+            source = 'const view=<Tile testID="row" '+name+'={()=>go()}/>;'
+            self.assertFalse(self.locate(source,['row']).get('targets'),name)
+        text = 'const v=<Box testID="row" '+''.join(f'onA{i}={{()=>{i}}} ' for i in range(25))+'/>;'
+        self.assertEqual(self.locate(text,['row']),{'ok':False,'errors':[]})
+
+    def test_nested_targets_have_independent_offsets(self):
+        nested = '<Inner testID="inner" onPlay={()=>play("🌌")}/>'
+        text = 'const row=<Outer testID="outer" onMake={() => '+nested+'}/>'
+        result = self.locate(text,['outer','inner'])
+        recovered = [text.encode('utf-16-le')[r['start']*2:r['end']*2].decode('utf-16-le')
+                     for r in result['targets']]
+        self.assertEqual(recovered, [nested, 'play("🌌")'])
+
+    def test_target_protocol(self):
+        text = 'const view=<Tile testID="row" onTap={()=>go()}/>;'
+        bad = {'ok':False,'errors':[]}
+        for ids in [None, [], 'row', ['row','row'], ['bad4'], ['a'], ['x'*49],
+                    ['_abc'], ['a.b'], [False], [{}], ['row'+chr(i+65) for i in range(13)]]:
+            self.assertEqual(self.locate(text,ids),bad,ids)
+        for extra in [dict(path='src/f.ts'),dict(after=text+' '),dict(callbackSpan='1:2'),dict(mode='test')]:
+            self.assertEqual(self.locate(text,['row'],**extra),bad)
+        self.assertEqual(self.locate('const a=<View',['row']),bad)
+        self.assertEqual(self.invoke(b'{"path":"x.tsx","before":"","after":"","targets":["abc"],"targets":["xyz"]}'),bad)
+        self.assertNotIn('targets',self.request(text,text))
 
     def test_local_parameter(self):
         for kind in ['interface Options { caption: string }', 'type Options = { caption: string }']:

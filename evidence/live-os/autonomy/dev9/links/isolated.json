@@ -1,0 +1,65 @@
+{
+  "scope": "separate QA diagnostics, original rejected version cannot publish",
+  "body": "{  \n  const value = props.draft;\n  const cleanedValue = value.replace(/(\\d+)/g, (match) => {\n    if (match.length <= 4) return match;\n    return '*'.repeat(match.length - 4) + match.slice(-4);\n  });\n  props.onDraftChange(cleanedValue);\n}",
+  "bodySha256": "934f8ecb2729b5de51d4cac6d99fea2d91a6acfaf35dce243c2d37c26a7b872a",
+  "fixtureSha256": "285c00b613fad7cb2d44a21ccc3b949864cbf5902ee78eb4f2c60c1f8b7f1e6d",
+  "probeSha256": "99c10e76e03daeab904b5f53157377aee7d8a1b12dd7570b99dcc655a82b8dbf",
+  "original": {
+    "status": "failed",
+    "isolatedUid": 99002,
+    "pid": 18987,
+    "sha256": "99c10e76e03daeab904b5f53157377aee7d8a1b12dd7570b99dcc655a82b8dbf"
+  },
+  "samples": [
+    {
+      "input": "Order 123456789, qty 12",
+      "expected": "Order *****6789, qty 12",
+      "result": {
+        "status": "passed",
+        "isolatedUid": 99003,
+        "pid": 19030,
+        "sha256": "3941bf6009fe412bec8e1d237cb0556380347fa5eb51616daa716c8b8db16dbe"
+      }
+    },
+    {
+      "input": "A987654 B12345 C2026",
+      "expected": "A**7654 B*2345 C2026",
+      "result": {
+        "status": "passed",
+        "isolatedUid": 99004,
+        "pid": 19076,
+        "sha256": "4096a0e9e7bc61f25315366aeed7b2f2205e2dec2ba4b1d992d5016046c2c3ad"
+      }
+    },
+    {
+      "input": "A**7654 B*2345 C2026",
+      "expected": "A**7654 B*2345 C2026",
+      "result": {
+        "status": "passed",
+        "isolatedUid": 99005,
+        "pid": 19122,
+        "sha256": "37ec91b9063729831baff7136f3b74d4c972cdeb6adda958fdcd2502ab80bb45"
+      }
+    },
+    {
+      "input": "",
+      "expected": "",
+      "result": {
+        "status": "passed",
+        "isolatedUid": 99006,
+        "pid": 19176,
+        "sha256": "b44280716ecd4560ec87a67bab564dec0588e87cc7c6f4ba2f1e1cb7e9e067ab"
+      }
+    },
+    {
+      "input": "Meet at 10:30",
+      "expected": "Meet at 10:30",
+      "result": {
+        "status": "passed",
+        "isolatedUid": 99007,
+        "pid": 19221,
+        "sha256": "f76d24f4a574c330c3c12ee4c5abad61a66e7b93d202d08ca3e72067adecfa81"
+      }
+    }
+  ]
+}

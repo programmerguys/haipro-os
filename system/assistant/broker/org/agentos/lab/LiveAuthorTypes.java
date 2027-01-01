@@ -120,8 +120,19 @@ final class LiveAuthorTypes {
     }
 
     static JSONObject invoke(File worker, Guard guard, String path, String before, String after, Span span) throws Exception {
+        return request(worker,guard,path,before,after,span,null);
+    }
+
+    static JSONObject targets(File worker, Guard guard, String path, String source, java.util.List<String> ids) throws Exception {
+        if (ids.isEmpty() || ids.size()>12 || !path.endsWith(".tsx")) throw invalid();
+        return request(worker,guard,path,source,source,null,new JSONArray(ids));
+    }
+
+    private static JSONObject request(File worker, Guard guard, String path, String before, String after,
+                                      Span span, JSONArray ids) throws Exception {
         guard.check();
         JSONObject request = new JSONObject().put("path", path).put("before", before).put("after", after);
+        if (ids != null) request.put("targets",ids);
         if (span != null) {
             if (!span.path().equals(path) || span.start() < 0 || span.end() > after.length() || span.start() >= span.end())
                 throw invalid();

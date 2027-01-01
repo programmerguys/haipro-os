@@ -148,6 +148,7 @@ final class LiveAuthorSurface {
     static final class Reader extends DefaultHandler {
         final String expected;
         final Set<String> ids;
+        final Set<String> ambiguous = new LinkedHashSet<>();
         Reader(String expected, Set<String> ids) {
             this.expected = expected;
             this.ids = ids;
@@ -156,7 +157,10 @@ final class LiveAuthorSurface {
         boolean inButton() { return accepted() && stack.peek().button; }
         Boolean result() {
             if (!stack.isEmpty() || ids != null && roots != 1) return null;
-            if (ids != null) return true;
+            if (ids != null) {
+                ids.removeAll(ambiguous);
+                return true;
+            }
             return observed ? matched : null;
         }
         final ArrayDeque<Node> stack = new ArrayDeque<>();
@@ -189,8 +193,12 @@ final class LiveAuthorSurface {
                 boolean actionable = BUTTONS.contains(type) && "true".equals(value(a, "clickable"));
                 boolean editable = INPUTS.contains(type) && "true".equals(value(a, "focusable"))
                         && !"false".equals(value(a, "editable"));
-                if (area != null && ids.size() < MAX_IDS && STATIC_ID.matcher(id).matches()
-                        && (actionable || editable)) ids.add(id);
+                // A repeated interactive ID is ambiguous, including when its second
+                // occurrence appears after the candidate budget has filled.
+                if (area != null && STATIC_ID.matcher(id).matches() && (actionable || editable)) {
+                    if (ids.contains(id)) ambiguous.add(id);
+                    else if (ids.size() < MAX_IDS) ids.add(id);
+                }
                 stack.push(new Node(editor ? null : area, false));
                 return;
             }

@@ -100,6 +100,15 @@ final class LiveUiPhoneToolTest {
             factory(rig,original,floor);
 
             JSONObject disposable = checked(rig);
+            String id = disposable.getString("proposalId"), plan = disposable.getString("planDigest");
+            String stamp = rig.liveui.authorStamp(THREAD);
+            Map<String,String> exact = Map.of(THEME_PATH,ORANGE);
+            check(LiveUiPhoneTool.matches(rig.liveui,THREAD,TURN,id,stamp,plan,exact),"compiler and native preview agree");
+            check(!LiveUiPhoneTool.matches(rig.liveui,THREAD,OTHER,id,stamp,plan,exact),"another turn cannot bind");
+            check(!LiveUiPhoneTool.matches(rig.liveui,THREAD,TURN,id,stamp,plan,Map.of(THEME_PATH,GOLD)),
+                    "different bytes cannot bind an otherwise identical plan");
+            check(!LiveUiPhoneTool.matches(rig.liveui,THREAD,TURN,id,"0".repeat(64),plan,exact),"reject another snapshot");
+            check(!LiveUiPhoneTool.matches(rig.liveui,THREAD,TURN,id,stamp,"0".repeat(64),exact),"reject a stale receipt");
             JSONObject discard = action("discard").put("proposalId",disposable.getString("proposalId"));
             rejects(EXPIRED,() -> LiveUiPhoneTool.call(rig.liveui,THREAD,OTHER,discard,() -> false));
             eq("discarded",call(rig,discard).getString("outcome"),"explicit discard");

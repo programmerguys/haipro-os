@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 REV = '89d5d5b2849a0db0957065889ca58536fa6d2e4a'
 URL = 'https://codeload.github.com/microsoft/typescript-go/tar.gz/' + REV
 SHA = '580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098'
-ELF_SHA = 'b3eefab7c41698f54e3a37550febc6e2aad2c9e15990ec05b7ad57dad25010a7'
+ELF_SHA = 'e9175708ef9cb5faf9bf8a1138bd13cc5b12cbf736273b0ddcd0a92b95cb1827'
 
 
 def digest(file):
