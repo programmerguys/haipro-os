@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-  <application>
+  <!-- Debug builds allow more than the phone will. -->
+  <application android:networkSecurityConfig="@xml/rig_network_security" tools:replace="android:networkSecurityConfig">
     <activity android:name="org.agentos.agent.home.rig.RigActivity" android:exported="true"
       android:label="Taku Live rig" android:launchMode="singleTask" android:taskAffinity="org.agentos.agent.home.rig"
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
@@ -9,6 +10,9 @@
     <!-- Reached by adb only, for what an instrumented process cannot prove. See RigReceiver. -->
     <receiver android:name="org.agentos.agent.home.rig.RigReceiver" android:exported="true"
       android:permission="android.permission.DUMP" />
+    <!-- Stands in for LiveService, which ends itself without a session. See SessionRecorderTest. -->
+    <service android:name="org.agentos.agent.home.rig.RigProjectionService" android:exported="false"
+      android:foregroundServiceType="mediaProjection" />
     <!-- This APK carries the whole library, but must not become the phone's Home app. -->
     <activity android:name="org.agentos.agent.home.HomeActivity" tools:node="remove" />
     <receiver android:name="org.agentos.agent.home.HomeRoleReceiver" tools:node="remove" />

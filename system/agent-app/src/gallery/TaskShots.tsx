@@ -14,7 +14,7 @@ import {ChatSidebar} from '../chat/ChatSidebar';
 import {AdoptedTurn, ImportedBanner, ImportedComposer, ImportedHistory} from '../chat/ImportedSession';
 import {TaskTrace, TraceView} from '../chat/TaskTrace';
 import {applyChatAppearance, chatColors, chatMetrics, chatType, themedStyles} from '../chat/chatTheme';
-import {RemoteTaskBody, RemoteTaskHeader} from '../components/RemoteTaskScreen';
+import {PendingTask, RemoteTaskBody, RemoteTaskConversation, RemoteTaskHeader} from '../components/RemoteTaskScreen';
 import {taskTraceTextFor} from '../i18n/taskTrace';
 import {textFor, type TextKey} from '../i18n';
 import {computerRoster} from '../model/computers';
@@ -23,6 +23,7 @@ import {extendRoster, type TaskListView} from '../model/taskListView';
 import {parseDelegation, type Delegation} from '../model/delegation';
 import {parseRemoteStatus} from '../model/remoteTask';
 import {projectSession} from '../model/session';
+import {blocksFromEvents} from '../model/taskRun';
 import {traceCounts, traceSteps} from '../model/taskTrace';
 
 type SampleLanguage = 'en' | 'zh';
@@ -37,12 +38,18 @@ const copy = {
     previews: ['Next: move session checks into the edge layer', 'Layer caching is off in CI', 'Split the handler per provider'],
     history: ['Why does the Docker build take 9 minutes in CI?', 'Two causes: the build context ships node_modules (1.2 GB), and layer caching is off because the runner starts clean. A .dockerignore and the registry cache bring it to about 2 minutes.',
       'Do the .dockerignore first.', 'Added .dockerignore (node_modules, .git, dist). The context is now 38 MB; the build took 4m 10s.'],
+    voice: ['Look through the open pull requests of the photo app and tell me which ones can be merged today', 'I will check the open pull requests first, then their test results.',
+      'Two of them are green. I am reading the third, whose upload test fails.', 'Two can be merged today:\n\n- **#41** shows the album covers sooner\n- **#43** fixes the date filter\n\n**#42** has to wait: its upload test fails on slow networks.',
+      'Leave #43 out, it changes too much.', 'Then only **#41** goes in today.', 'Codex stopped: the computer ran out of disk space.'],
     next: 'Now turn on the registry cache and run it again.', adoptedReport: 'Registry cache on (type=registry, mode=max). Cold build 4m 02s, warm build 1m 48s.'},
   zh: {request: '修一下结账页那个不稳定的测试', answer: '这个测试依赖真实时钟。已改用假定时器，整套测试连续 20 次通过。', note: '先看一下 CI 日志。',
     heading: '**阅读失败的测试**\n\n只在 CI 上超时。', local: '规划周末出行', localReply: '已订 9:10 的火车', runs: ['重做设置页', '夜间依赖审计', '图片管线压测'],
     imported: ['迁移鉴权中间件', 'Docker 构建为什么这么慢？', '重构支付回调'], previews: ['下一步：把会话校验挪到边缘层', 'CI 上没开层缓存', '按渠道拆分处理器'],
     history: ['CI 上 Docker 构建为什么要 9 分钟？', '两个原因：构建上下文带上了 node_modules（1.2 GB），而且每次都是全新 runner，层缓存没生效。加 .dockerignore 并启用镜像仓库缓存，大约能降到 2 分钟。',
       '先加 .dockerignore。', '已添加 .dockerignore（node_modules、.git、dist）。上下文降到 38 MB，构建用时 4 分 10 秒。'],
+    voice: ['帮我看看相册应用还没合并的 PR，告诉我今天哪几个可以合', '我先看还开着的 PR，再看它们的测试结果。', '有两个全部通过。第三个的上传测试失败，我正在看原因。',
+      '今天可以合两个：\n\n- **#41** 相册封面加载更快\n- **#43** 修好了日期筛选\n\n**#42** 要再等等，它的上传测试在慢网络下会失败。', '#43 先不合，改动太大。', '那今天只合 **#41**。',
+      'Codex 中断了：电脑磁盘空间不足。'],
     next: '现在把镜像仓库缓存打开，再跑一次。', adoptedReport: '已启用镜像仓库缓存（type=registry, mode=max）。冷构建 4 分 02 秒，热构建 1 分 48 秒。'},
 };
 
@@ -64,6 +71,29 @@ function sampleTurn(language: SampleLanguage, status: 'inProgress' | 'completed'
 const run = (n: number, fields: Record<string, unknown>): Delegation => parseDelegation({taskId: `dg_${String(n).padStart(8, '0')}c0ffee`,
   nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'claude', model: 'claude-opus-5-5', status: 'completed', startedAtMs: NOW - n * 600_000,
   finishedAtMs: NOW - n * 600_000 + 240_000, summary: 'All checks green.', ...fields}) as Delegation;
+
+/** A run's record as a computer's bridge sends it, up to [stage]. The text is invented. */
+function sampleRecord(language: SampleLanguage, stage: 'running' | 'done' | 'failed') {
+  const say = copy[language].voice;
+  const events: [string, Record<string, unknown>][] = [
+    ['user_message', {text: `${say[0]}\n\n(Said by voice on my phone. End with a short summary of the result in the language of this request, in plain sentences.)`}],
+    ['text_delta', {text: say[1], itemId: 'm1'}],
+    ['tool_call', {id: 'c1', name: 'Bash', input: {command: 'gh pr list --state open --json number,title'}}],
+    ['tool_result', {id: 'c1', output: '#41  Show album covers sooner\n#42  Retry failed uploads\n#43  Fix the date filter'}],
+    ['tool_call', {id: 'c2', name: 'Bash', input: {command: 'gh pr checks 41 && gh pr checks 43'}}],
+    ['tool_result', {id: 'c2', output: 'build  pass\ntest   pass\nlint   pass'}],
+    ['text_delta', {text: say[2], itemId: 'm2'}],
+    ['reasoning', {text: '**Reading the failing test**', itemId: 'r1'}],
+    ['tool_call', {id: 'c3', name: 'Bash', input: {command: 'gh run view --log-failed'}}],
+    ...(stage === 'running' ? [] : [['tool_result', {id: 'c3', isError: stage === 'failed', output: stage === 'failed' ? 'No space left on device'
+      : Array.from({length: 40}, (_, line) => `upload.test.ts:${line + 12}  retry ${line + 1} after ${(line + 1) * 250} ms`).join('\n')}]] as [string, Record<string, unknown>][]),
+    ...(stage === 'done' ? [['tool_call', {id: 'f1', name: 'Edit', input: {file_path: 'src/upload/upload.test.ts'}}], ['text_delta', {text: say[3], itemId: 'm3'}],
+      ['user_message', {text: say[4]}], ['text_delta', {text: say[5], itemId: 'm4'}], ['done', {status: 'completed', summary: say[5]}]] as [string, Record<string, unknown>][] : []),
+    ...(stage === 'failed' ? [['done', {status: 'failed', summary: say[6]}]] as [string, Record<string, unknown>][] : []),
+  ];
+  let turn = 1;
+  return blocksFromEvents(events.map(([kind, data], index) => ({seq: index + 1, turn: kind === 'user_message' && index ? ++turn : turn, kind, data, at: NOW - 155_000 + index * 9000})), [], stage === 'running');
+}
 
 function Section({title, children}: {title: string; children: React.ReactNode}) {
   return <View style={styles.section}>
@@ -101,6 +131,10 @@ export function TaskShot({language, theme}: {language: SampleLanguage; theme: 'd
   const [done] = sampleTurn(language, 'completed').filter(block => block.role === 'assistant');
   const remoteLive = parseRemoteStatus({card: runs[0], live: {status: 'running', elapsedMs: 155_000, summary: language === 'zh' ? '读取设置页组件\n改写布局' : 'Reading the settings components\nRewriting the layout', outputTail: 'vite v6 building…\n✓ 214 modules transformed'}});
   const remoteDone = parseRemoteStatus({card: runs[1]});
+  const voiced = (['running', 'done', 'failed'] as const).map(stage => ({stage, view: sampleRecord(language, stage), read: parseRemoteStatus({
+    card: run(1, {taskId: 'dg_0123456789ab', title: text.voice[0], provider: 'codex', model: 'gpt-6.2-sol', status: stage === 'done' ? 'completed' : stage, startedAtMs: NOW - 155_000,
+      finishedAtMs: stage === 'running' ? 0 : NOW, summary: stage === 'running' ? '' : text.voice[stage === 'failed' ? 6 : 5]}),
+    ...(stage === 'running' ? {live: {status: 'running', elapsedMs: 155_000, summary: '', outputTail: ''}} : {})})}));
   const sidebar = (testID: string, view?: TaskListView, panel = false) => <View testID={testID} style={styles.sidebar}>
     <ChatSidebar language={language} threads={[{id: 'main', title: 'TAKU', preview: '', updatedAt: NOW}, ...local]} threadId="main" primaryThreadId="main" isMainChat
       remote={{delegations: runs, roster}} imported={{sessions}} initialView={view} initialFilterOpen={panel} insets={{top: 0, bottom: 0}} imeBottom={0}
@@ -150,11 +184,20 @@ export function TaskShot({language, theme}: {language: SampleLanguage; theme: 'd
       {done && <TraceView id="opened" steps={traceSteps(done, t, translate)} counts={traceCounts(done)} active={false} status="completed"
         durationMs={24_000} language={language} defaultOpen/>}
     </Section>
-    <Section title="Computer Task page · running">
+    {voiced.map(({stage, view, read}) => read && <Section key={stage} title={`Computer Task page · whole conversation, ${stage}`}>
+      <View testID={`shot-conversation-${stage}`} style={styles.pageShot}>
+        <RemoteTaskHeader read={read} computer={computerOf(read.delegation)} language={language} now={now}/>
+        <RemoteTaskConversation read={read} view={view} language={language} now={now}/>
+      </View>
+    </Section>)}
+    <Section title="Computer Task page · still being handed over">
+      <View testID="shot-conversation-pending" style={styles.pageShot}><PendingTask title={text.voice[0]} waited={false} language={language}/></View>
+    </Section>
+    <Section title="Computer Task page · without a readable record, running">
       {remoteLive && <RemoteTaskHeader read={remoteLive} computer={computerOf(runs[0])} language={language} now={now}/>}
       {remoteLive && <RemoteTaskBody read={remoteLive} computer={computerOf(runs[0])} language={language} now={now}/>}
     </Section>
-    <Section title="Computer Task page · done">
+    <Section title="Computer Task page · without a readable record, done">
       {remoteDone && <RemoteTaskHeader read={remoteDone} computer={computerOf(runs[1])} language={language} now={NOW}/>}
       {remoteDone && <RemoteTaskBody read={remoteDone} computer={computerOf(runs[1])} language={language} now={NOW}/>}
     </Section>

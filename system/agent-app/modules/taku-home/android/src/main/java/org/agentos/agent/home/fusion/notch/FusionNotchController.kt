@@ -26,6 +26,7 @@ import org.agentos.agent.home.fusion.core.FusionHost
 import org.agentos.agent.home.fusion.core.FusionPolicy
 import org.agentos.agent.home.fusion.core.FusionSnapshot
 import org.agentos.agent.home.fusion.core.FusionSurfaces
+import org.agentos.agent.home.island.TakuLiveTaskIsland
 import org.json.JSONObject
 
 /**
@@ -84,9 +85,14 @@ internal class FusionNotchController(private val context: Context) {
       }
       state = NotchMemory.restore(cell, SystemClock.elapsedRealtime(), System.currentTimeMillis())
       island.cancelAllExcept(FusionNotchReducer.islandTask(state.presentation))
-      FusionHost.feed.collect { dispatch(NotchEvent.Feed(it)) }
+      FusionHost.feed.collect { dispatch(NotchEvent.Feed(it.withoutTakuLive())) }
     }
   }
+
+  /** A task handed over in Taku Live has its own place on the island. Only a question that can be answered here is still asked here. */
+  private fun FusionSnapshot.withoutTakuLive() = copy(tasks = tasks?.filterNot {
+    it.state != FusionSnapshot.State.Needs && TakuLiveTaskIsland.tells(it.threadId, it.updatedAt)
+  })
 
   /** A hint from another Fusion part ([org.agentos.agent.home.fusion.core.FusionNotch.hint]) or the Agent. */
   fun hint(text: String, cause: FusionSurfaces.Cause, plain: Boolean, permission: Boolean) {

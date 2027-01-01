@@ -43,7 +43,7 @@ export function Chevron({open, color, size = 12}: {open: boolean; color?: string
 }
 
 /** One step: its glyph, its one line, and what it is doing; a step with output opens to it. */
-export const TraceRow = memo(function TraceRow({step, language}: {step: TraceStep; language: Language}) {
+export const TraceRow = memo(function TraceRow({step, language, whole = false}: {step: TraceStep; language: Language; whole?: boolean}) {
   const [open, setOpen] = useState(false);
   const running = step.status === 'running';
   const failed = step.status === 'failed';
@@ -60,7 +60,7 @@ export const TraceRow = memo(function TraceRow({step, language}: {step: TraceSte
       {canOpen && <Chevron open={open} size={10}/>}
     </Pressable>
     {open && <View testID={`trace-detail-${step.id}`} style={styles.detail}>
-      <Text selectable numberOfLines={14} style={[step.kind === 'command' ? styles.code : chatType.bodySm(containsChinese(step.detail)), styles.detailText]}>
+      <Text selectable numberOfLines={whole ? undefined : 14} style={[step.kind === 'command' ? styles.code : chatType.bodySm(containsChinese(step.detail)), styles.detailText]}>
         {step.detail || t.noOutput}
       </Text>
     </View>}
@@ -88,10 +88,12 @@ export const TaskTrace = memo(function TaskTrace({block, language, now: givenNow
  * The trace itself, for any source of steps (a Task reply, a computer's delegated run): the live line or the fold,
  * and the steps under it while open.
  */
-export function TraceView({id, steps, counts, active, status, durationMs, language, defaultOpen}: {
+export function TraceView({id, steps, counts, active, status, durationMs, language, defaultOpen, whole}: {
   id: string; steps: readonly TraceStep[]; counts: TraceCounts; active: boolean; status: ItemStatus; durationMs: number | null; language: Language;
-  /** The gallery's opened sample; the chat always starts from the turn's own state. */
+  /** The gallery's opened sample and a run's own page; the chat always starts from the turn's own state. */
   defaultOpen?: boolean;
+  /** An opened step shows all of its output, not its first lines (the run's own page). */
+  whole?: boolean;
 }) {
   const t = taskTraceTextFor(language);
   const [fold, setFold] = useState(() => defaultOpen === undefined ? initialFold(active) : {active, choice: defaultOpen});
@@ -118,7 +120,7 @@ export function TraceView({id, steps, counts, active, status, durationMs, langua
       {hidden > 0 && <Pressable accessibilityRole="button" onPress={() => setShowAll(true)} style={({pressed}) => [styles.row, pressed && styles.pressed]}>
         <Text style={[chatType.bodySm(chinese), styles.more]}>{fill(t.earlier, {count: hidden})}</Text>
       </Pressable>}
-      {shown.map(step => <TraceRow key={step.id} step={step} language={language}/>)}
+      {shown.map(step => <TraceRow key={step.id} step={step} language={language} whole={whole}/>)}
       {showAll && active && steps.length > LIVE_TAIL && <Pressable accessibilityRole="button"
         onPress={() => setShowAll(false)} style={({pressed}) => [styles.row, pressed && styles.pressed]}>
         <Text style={[chatType.bodySm(chinese), styles.more]}>{t.showLess}</Text>

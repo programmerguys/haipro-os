@@ -80,8 +80,12 @@ The XMax protocol adapter retains its upstream MIT notice there. No provider
 model weights, credentials, TikTok assets or user images are included in source.
 
 HaiPro OS real-time control (flavors/haipro/taku-live) incorporates modified
-Android sources from Freefall, v0.4.2, copyright (c) 2026 Ivan Malison, MIT.
-Source: https://github.com/colonelpanic8/freefall/tree/v0.4.2/android
-See flavors/haipro/taku-live/src/main/assets/FREEFALL-LICENSE.txt.
+MIT-licensed sources, copyright (c) 2026 Ivan Malison.
+See flavors/haipro/taku-live/src/main/assets/taku-live-LICENSES.txt.
 WebRTC SDK for Android 150.7871.10 (https://github.com/webrtc-sdk/android)
 retains its SDK license and upstream notices in the module's assets.
+
+The Codex glyph on task cards (system/agent-app/modules/taku-home/android/src/
+main/res/drawable/taku_task_codex.xml) is the geometry from lobehub/lobe-icons,
+copyright (c) 2023 LobeHub, MIT: https://github.com/lobehub/lobe-icons.
+The mark belongs to OpenAI and only names the service the user's task went to.

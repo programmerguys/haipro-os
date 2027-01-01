@@ -1,4 +1,4 @@
 <resources>
   <string name="taku_live_service_label">Taku Live</string>
-  <string name="taku_live_service_description">经你确认后（或在你开启相应设置后长按电源键），助手会向 OpenAI 共享主屏画面，可点按、滑动、缩放、打字（包括密码框）、使用剪贴板、打开应用和系统设置、添加标注，也可把任务交给手机上的后台 Agent。共享时屏幕边缘会亮起光环。再次长按电源键、锁屏或点通知中的按钮，都会结束会话。</string>
+  <string name="taku_live_service_description">经你确认后（或在你开启相应设置后长按电源键），助手会向你选择的一方（OpenAI、阿里云百炼，或你自己局域网里的电脑）共享主屏画面，以及屏幕上可见控件的名称、状态和位置，不包括密码框里的内容。助手可点按、滑动、缩放、打字（包括密码框）、使用剪贴板、打开应用和系统设置、添加标注，也可把任务交给手机上的后台 Agent。共享时屏幕边缘会亮起光环。你亲手触碰屏幕时，助手会停下正在做的事。再次长按电源键、锁屏或点通知中的按钮，都会结束会话。</string>
 </resources>

@@ -7,8 +7,8 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.EditText
-import io.github.colonelpanic8.freefall.skydive.SkydiveRejected
 import org.agentos.agent.home.rig.RigActivity.Page
+import org.agentos.agent.live.skydive.SkydiveRejected
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue

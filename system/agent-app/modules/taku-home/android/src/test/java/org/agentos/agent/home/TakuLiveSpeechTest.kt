@@ -46,6 +46,28 @@ class TakuLiveSpeechTest {
 
   private fun clean(text: String) = SpeechText.of(text)?.text
 
+  @Test fun betweenRepliesAnEngineThatAlsoListensIsFreeAgainAtOnce() {
+    val flow = SpeechFlow(true, engine, shared = true)
+    flow.warm()
+    flow.connected()
+    // It is the session's own microphone, which makes way for the reply.
+    flow.probed("RESOURCE_BUSY")
+    engine.take()
+    assertNull(flow.say("好的。"))
+    flow.opened(1.0)
+    flow.running()
+    flow.played(0)
+    assertEquals(SpeechFlow.TAIL_MS, engine.wake)
+    flow.timeout()
+    assertEquals(SpeechFlow.SHARED_LINGER_MS, engine.wake)
+    engine.take()
+    flow.timeout()
+    assertEquals(listOf("finish"), engine.take())
+    flow.closed("completed")
+    flow.probed("POLICY_DISABLED")
+    assertNotNull("the user's switch still counts", flow.say("好的。"))
+  }
+
   // Order of one reply
 
   @Test fun theMicrophoneIsMutedBeforeTheTextReachesTheEngineAndOnlyAfterTheModelLoaded() {
@@ -302,27 +324,27 @@ class TakuLiveSpeechTest {
     assertEquals("结果。第一项。第二项。", clean("## 结果\n- 第一项\n- [x] 第二项"))
     assertEquals("看这里。", clean("看[这里](https://example.com/a_b?c=1)。"))
     assertEquals("完成。", clean("完成。\n```kotlin\nval x = 1\n```"))
-    assertEquals("名称 电量。手机 百分之45。", clean("| 名称 | 电量 |\n|---|---|\n| 手机 | 45% |"))
+    assertEquals("名称 电量。手机 百分之四十五。", clean("| 名称 | 电量 |\n|---|---|\n| 手机 | 45% |"))
   }
 
   @Test fun addressesAndEmojiAreLeftOut() {
     assertEquals("打开了 网页。", clean("打开了 https://example.com/path?q=1 网页。"))
     assertEquals("打开了，请看。", clean("打开了https://example.com/x，请看。"))
     assertEquals("好的，完成了。", clean("好的👍🏽，完成了。"))
-    assertEquals("按 1 键。", clean("按 1️⃣ 键。"))
+    assertEquals("按一键。", clean("按 1️⃣ 键。"))
     assertNull(clean("👍🎉"))
     assertNull(clean("https://example.com"))
     assertNull(clean(" \n "))
   }
 
   @Test fun numbersAreWrittenTheWayTheChineseVoiceReadsThem() {
-    assertEquals("电量还剩百分之45。", clean("电量还剩45%。"))
-    assertEquals("现在15点30分。", clean("现在15:30。"))
-    assertEquals("闹钟7点零5分。", clean("闹钟07:05。"))
-    assertEquals("会议10点，共1:2:3。", clean("会议10:00，共1:2:3。"))
-    assertEquals("今天25度，晴。", clean("今天25°C，晴。"))
-    assertEquals("共35.5元，20美元，1200元。", clean("共¥35.5，$20，￥1,200。"))
-    assertEquals("2026年12月16日见。", clean("2026-12-16见。"))
+    assertEquals("电量还剩百分之四十五。", clean("电量还剩45%。"))
+    assertEquals("现在十五点三十分。", clean("现在15:30。"))
+    assertEquals("闹钟七点零五分。", clean("闹钟07:05。"))
+    assertEquals("会议十点，共一比二比三。", clean("会议10:00，共1:2:3。"))
+    assertEquals("今天二十五度，晴。", clean("今天25°C，晴。"))
+    assertEquals("共三十五点五元，二十美元，一千二百元。", clean("共¥35.5，$20，￥1,200。"))
+    assertEquals("二零二六年十二月十六日见。", clean("2026-12-16见。"))
     assertEquals("设置，网络。", clean("设置 → 网络。"))
     assertEquals("WiFi、蓝牙都开了。", clean("WiFi/蓝牙都开了。"))
   }

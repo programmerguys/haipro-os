@@ -24,6 +24,9 @@ export interface WorkBlock {
   title: string;
   /** What the block opens to: the command and its output, the changed paths, the full reasoning or answer. */
   detail: string;
+  /** Of a tool call: the whole command, path or query it was given, and what came back. */
+  subject?: string;
+  output?: string;
   status: RunBlockStatus;
   atMs?: number;
 }
@@ -63,15 +66,19 @@ export function toolKind(name: string): RunBlockKind {
   return 'tool';
 }
 
-function toolInput(raw: unknown): {summary: string; full: string} {
+function toolInput(raw: unknown): {summary: string; full: string; subject: string} {
   const text = typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw);
   let parsed: Record<string, unknown> = {};
   try { parsed = record(typeof raw === 'string' ? JSON.parse(raw) : raw); } catch { /* A command line, or a preview cut mid-JSON. */ }
   for (const key of ['command', 'cmd', 'file_path', 'path', 'pattern', 'query', 'url', 'description', 'title']) {
     const value = str(parsed[key], 400).trim();
-    if (value) return {summary: key === 'command' || key === 'cmd' ? commandDisplayText(value) : value, full: text};
+    if (value) {
+      const shown = key === 'command' || key === 'cmd' ? commandDisplayText : (line: string) => line;
+      return {summary: shown(value), full: text, subject: shown(str(parsed[key], 4000).trim())};
+    }
   }
-  return {summary: text.replace(/^"|"$/g, ''), full: text};
+  const summary = text.replace(/^"|"$/g, '');
+  return {summary, full: text, subject: summary};
 }
 
 const isWork = (block: RunBlock | undefined): block is WorkBlock => !!block && block.kind !== 'steer';
@@ -168,7 +175,7 @@ export function blocksFromEvents(events: readonly unknown[], steers: readonly St
       const name = str(data.name, 60) || 'tool';
       const input = toolInput(data.input);
       const block: WorkBlock = {kind: toolKind(name), id: `ev-${seq}`, title: firstLine(`${name} ${input.summary}`.trim()),
-        detail: input.summary === input.full ? input.full : `${input.summary}\n${input.full}`.trim(), status: 'running', ...(at ? {atMs: at} : {})};
+        detail: input.summary === input.full ? input.full : `${input.summary}\n${input.full}`.trim(), subject: input.subject, status: 'running', ...(at ? {atMs: at} : {})};
       blocks.push(block);
       const callId = str(data.id, 200);
       if (callId) byTool.set(callId, block);
@@ -177,7 +184,10 @@ export function blocksFromEvents(events: readonly unknown[], steers: readonly St
       const callId = str(data.id, 200);
       const target = (callId ? byTool.get(callId) : undefined) ?? [...blocks].reverse().find(isWork);
       if (target && target.kind !== 'result' && target.kind !== 'thinking') {
-        if (output) target.detail = [target.detail, output].filter(Boolean).join('\n');
+        if (output) {
+          target.detail = [target.detail, output].filter(Boolean).join('\n');
+          target.output = [target.output, output].filter(Boolean).join('\n');
+        }
         target.status = data.isError === true || data.is_error === true ? 'failed' : 'done';
       }
     } else if (kind === 'error') {

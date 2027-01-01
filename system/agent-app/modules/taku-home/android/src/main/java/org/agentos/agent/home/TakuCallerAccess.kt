@@ -31,6 +31,9 @@ internal object TakuCallerAccess {
     return pkgs.any { pm.checkSignatures(context.packageName, it) == PackageManager.SIGNATURE_MATCH }
   }
 
+  /** A developer at a computer, for checks that no app may run. */
+  fun isShell(callerUid: Int) = callerUid == 0 || callerUid == Process.SHELL_UID
+
   fun canDeliverSystemGesture(context: Context, callerUid: Int, callerPid: Int, callerPackage: String?): Boolean {
     // The ROM's Quickstep owns navigation gestures and is signed separately from TakuAgent.
     return isTrusted(context, callerUid) || callerPackage == QUICKSTEP_PACKAGE &&

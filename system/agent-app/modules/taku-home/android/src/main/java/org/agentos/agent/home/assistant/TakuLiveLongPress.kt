@@ -1,8 +1,8 @@
 package org.agentos.agent.home.assistant
 
-import io.github.colonelpanic8.freefall.data.SpeechVoice
-import io.github.colonelpanic8.freefall.service.FreefallService
 import org.agentos.agent.home.fusion.core.FusionSnapshot
+import org.agentos.agent.live.data.SpeechVoice
+import org.agentos.agent.live.service.LiveService
 import org.json.JSONObject
 
 /** What a long press of the power button does while the user lets it start Taku Live. Pure: every fact is passed in. */
@@ -21,7 +21,7 @@ internal object TakuLiveLongPress {
     SCREEN_SERVICE,
     LIVE_VOICE("长按电源键直接开始需要麦克风。请先在设置里打开「麦克风」。"),
     MICROPHONE("尚未允许使用麦克风。点一下圆形按钮，然后允许录音。"),
-    NOTIFICATIONS(FreefallService.NOTIFICATION_REQUIRED),
+    NOTIFICATIONS(LiveService.NOTIFICATION_REQUIRED),
   }
 
   fun missing(signedIn: Boolean, screenService: Boolean, liveVoice: Boolean, microphone: Boolean, notifications: Boolean): Missing? = when {

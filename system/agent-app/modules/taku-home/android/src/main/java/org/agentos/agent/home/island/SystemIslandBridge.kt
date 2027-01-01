@@ -39,6 +39,13 @@ object SystemIslandBridge {
       ?.takeIf { it.optBoolean("ok") }
   }.getOrNull()
 
+  /** Whether SystemUI has an island that this app may use, and one that takes `taku.island.v2`. Not on the main thread. */
+  fun available(context: Context): Boolean = runCatching {
+    fun ask(method: String, arg: String?) = context.contentResolver.call(URI, method, arg, null)?.getString("json")?.let(::JSONObject)
+    ask("capabilities", null)?.optInt("protocol") == 2 &&
+      ask("canShowIsland", context.packageName)?.run { optBoolean("enabled") && optBoolean("customAllowed") } == true
+  }.getOrDefault(false)
+
   fun state(): JSONObject? = current?.let { runCatching { JSONObject(it) }.getOrNull() }
 
   fun ownKey(context: Context, snapshot: JSONObject,

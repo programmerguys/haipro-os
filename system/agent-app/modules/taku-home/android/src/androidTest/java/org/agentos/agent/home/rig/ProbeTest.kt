@@ -4,10 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.view.ViewConfiguration
-import io.github.colonelpanic8.freefall.control.ScreenPoint
-import io.github.colonelpanic8.freefall.control.ScreenPrimitives
 import org.agentos.agent.home.apps.AppCatalog
 import org.agentos.agent.home.rig.RigActivity.Page
+import org.agentos.agent.live.control.ScreenPoint
+import org.agentos.agent.live.control.ScreenPrimitives
 import org.junit.Rule
 import org.junit.Test
 

@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenAccessTest {
-  private val frame = ScreenAccess.Frame(revision = 7L, width = 1080, height = 2424, deliveredAt = 10_000L)
+  private val frame = ScreenAccess.Frame(number = 7L, width = 1080, height = 2424, deliveredAt = 10_000L)
 
   @Test fun missingOrEmptyPermitsNeverGrantAccess() {
     assertFalse(ScreenAccess.allowed("first", null, unlocked = true, blocked = false))

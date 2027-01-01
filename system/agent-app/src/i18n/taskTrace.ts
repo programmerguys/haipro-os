@@ -27,8 +27,11 @@ const en = {
   // The remote Task page.
   remoteTask: 'Computer task', stop: 'Stop', confirmStop: 'Stop?', stopping: 'Stopping…', stopFailed: 'Try again',
   report: 'Report', noReport: 'No report yet.', notFound: 'The phone no longer has a record of this task.',
-  loadFailed: 'This task could not be read. Pull to try again.', continueHint: 'To give it more work, ask TAKU in your main chat.',
+  loadFailed: 'This task cannot be read right now. Still trying.', continueHint: 'To give it more work, ask TAKU in your main chat.',
   started: 'Started on {name}', model: 'Model', back: 'Back',
+  handing: 'Handing it over to the computer', notHanded: 'No computer has taken this task. The island and TAKU’s chat say what came of it.',
+  noRecord: 'The steps of this run could not be read, only its report.',
+  unreachable: 'The computer cannot be reached right now. This is what the phone read last.',
 };
 
 const zh: typeof en = {
@@ -52,8 +55,11 @@ const zh: typeof en = {
   remoteUnavailable: '暂时连不上电脑，本机任务照常显示。',
   remoteTask: '电脑任务', stop: '停止', confirmStop: '确认停止', stopping: '停止中…', stopFailed: '重试停止',
   report: '回报', noReport: '还没有回报。', notFound: '手机上已没有这项任务的记录。',
-  loadFailed: '暂时读不到这项任务，稍后再试。', continueHint: '要追加工作，请在 TAKU 主会话里告诉它。',
+  loadFailed: '暂时读不到这项任务，正在重试。', continueHint: '要追加工作，请在 TAKU 主会话里告诉它。',
   started: '在 {name} 上开始', model: '模型', back: '返回',
+  handing: '正在交给电脑', notHanded: '还没有电脑接下这项任务。结果会显示在灵动岛和会话里。',
+  noRecord: '暂时读不到执行过程，这里只有它交回的结果。',
+  unreachable: '现在连不上这台电脑，这里是手机最后读到的内容。',
 };
 
 export type TaskTraceText = typeof en;

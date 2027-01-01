@@ -10,14 +10,6 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.colonelpanic8.freefall.TakuLiveHost
-import io.github.colonelpanic8.freefall.control.CaptureRejected
-import io.github.colonelpanic8.freefall.control.ScreenCommandRequest
-import io.github.colonelpanic8.freefall.control.ScreenPoint
-import io.github.colonelpanic8.freefall.control.ScreenTransport
-import io.github.colonelpanic8.freefall.skydive.ScreenCommand
-import io.github.colonelpanic8.freefall.skydive.SkydiveCommands
-import io.github.colonelpanic8.freefall.skydive.SkydiveDisplay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -29,13 +21,23 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.agentos.agent.home.assistant.HaiProScreenService
-import org.agentos.agent.home.assistant.TakuLiveApps
 import org.agentos.agent.home.assistant.SystemTakuLive
+import org.agentos.agent.home.assistant.TakuLiveApps
+import org.agentos.agent.live.TakuLiveHost
+import org.agentos.agent.live.control.CaptureRejected
+import org.agentos.agent.live.control.ScreenCommandRequest
+import org.agentos.agent.live.control.ScreenOutline
+import org.agentos.agent.live.control.ScreenPoint
+import org.agentos.agent.live.control.ScreenTransport
+import org.agentos.agent.live.skydive.ScreenCommand
+import org.agentos.agent.live.skydive.SkydiveCommands
+import org.agentos.agent.live.skydive.SkydiveDisplay
 import org.json.JSONTokener
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
@@ -67,6 +69,7 @@ internal class TakuLiveRig : TestWatcher() {
       SystemTakuLive.changed(true)
       host.backgroundSince.value = System.currentTimeMillis()
       screen = HaiProScreenService.transport()
+      screen.watch { touches += SystemClock.uptimeMillis() - it }
     }
     display = frame()
     commands = SkydiveCommands(display, true)
@@ -74,6 +77,7 @@ internal class TakuLiveRig : TestWatcher() {
 
   override fun finished(description: Description) {
     main {
+      if (::screen.isInitialized) screen.close()
       SystemTakuLive.changed(false)
       TakuLiveHost.current?.backgroundSince?.value = null
       if (::activity.isInitialized) activity.finish()
@@ -135,6 +139,49 @@ internal class TakuLiveRig : TestWatcher() {
     }
   }
 
+  // What the session notices by itself
+
+  /** How long after each touch by a finger the session heard of it, in milliseconds. */
+  val touches = CopyOnWriteArrayList<Long>()
+  val fence get() = screen.fence
+
+  fun outline(): ScreenOutline = runBlocking { checkNotNull(screen.outline()) { "The app did not describe itself" } }
+
+  /** A picture with its number, as the session takes it. */
+  fun picture(): Long = runBlocking {
+    val taken = System.currentTimeMillis()
+    screen.capture(described = true).use { frame ->
+      screen.submitted()
+      val (cells, columns) = frame.cells()
+      fence.pictured(taken, frame.begun, cells, columns, frame.display.width.toDouble() / frame.display.screenWidth)
+    }
+  }
+
+  fun late(seen: Long, at: ScreenPoint) = fence.late(seen, at, display.width.toDouble() / display.screenWidth)
+
+  /**
+   * A finger on a touch screen that exists only for this: Android's kernel makes the events, so they arrive like those of
+   * a real finger. [to]: where it slides.
+   */
+  fun finger(at: ScreenPoint, holdMs: Int = 80, to: ScreenPoint? = null) {
+    val steps = 10
+    val script = buildList {
+      add(FINGER.format(display.screenWidth - 1, display.screenHeight - 1))
+      add("""{"id":1,"command":"delay","duration":1200}""")
+      fun events(vararg parts: Any) = add("""{"id":1,"command":"inject","events":[${(parts.toList() + listOf("EV_SYN", "SYN_REPORT", 0)).joinToString { if (it is String) '"' + it + '"' else it.toString() }}]}""")
+      events("EV_ABS", "ABS_MT_SLOT", 0, "EV_ABS", "ABS_MT_TRACKING_ID", 1, "EV_ABS", "ABS_MT_POSITION_X", at.x, "EV_ABS", "ABS_MT_POSITION_Y", at.y, "EV_KEY", "BTN_TOUCH", 1)
+      for (i in 1..steps) {
+        add("""{"id":1,"command":"delay","duration":${maxOf(holdMs / steps, 8)}}""")
+        if (to != null) events("EV_ABS", "ABS_MT_POSITION_X", at.x + (to.x - at.x) * i / steps, "EV_ABS", "ABS_MT_POSITION_Y", at.y + (to.y - at.y) * i / steps)
+      }
+      events("EV_ABS", "ABS_MT_TRACKING_ID", -1, "EV_KEY", "BTN_TOUCH", 0)
+      add("""{"id":1,"command":"delay","duration":300}""")
+    }.joinToString("\n")
+    val (output, input) = automation.executeShellCommandRw("uinput -")
+    ParcelFileDescriptor.AutoCloseOutputStream(input).use { it.write(script.toByteArray()) }
+    ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+  }
+
   val sharing get() = main { SystemTakuLive.permit() != null }
 
   // Touch and navigation. Points are screen pixels.
@@ -153,7 +200,7 @@ internal class TakuLiveRig : TestWatcher() {
   /** [direction] is in or out, [size] is small, medium or large. */
   fun zoom(direction: String, at: ScreenPoint, size: String) {
     val (x, y) = image(at)
-    wire("text") { put("text", "@ff zoom $direction $x,$y $size") }
+    wire("text") { put("text", "@taku zoom $direction $x,$y $size") }
   }
   fun back() = wire("hotkey") { put("name", "escape") }
   fun home() = wire("hotkey") { put("name", "show_desktop") }
@@ -261,5 +308,15 @@ internal class TakuLiveRig : TestWatcher() {
     val (x, y) = image(point)
     put("x", JsonPrimitive(x))
     put("y", JsonPrimitive(y))
+  }
+
+  private companion object {
+    const val FINGER = """{"id":1,"command":"register","name":"Taku Test Finger","vid":6353,"pid":31249,"bus":"usb","port":"usb:taku",""" +
+      """"configuration":[{"type":"UI_SET_EVBIT","data":["EV_KEY","EV_ABS"]},{"type":"UI_SET_KEYBIT","data":["BTN_TOUCH"]},""" +
+      """{"type":"UI_SET_ABSBIT","data":["ABS_MT_SLOT","ABS_MT_TRACKING_ID","ABS_MT_POSITION_X","ABS_MT_POSITION_Y"]},{"type":"UI_SET_PROPBIT","data":["INPUT_PROP_DIRECT"]}],""" +
+      """"abs_info":[{"code":"ABS_MT_SLOT","info":{"value":0,"minimum":0,"maximum":9,"fuzz":0,"flat":0,"resolution":0}},""" +
+      """{"code":"ABS_MT_TRACKING_ID","info":{"value":0,"minimum":0,"maximum":65535,"fuzz":0,"flat":0,"resolution":0}},""" +
+      """{"code":"ABS_MT_POSITION_X","info":{"value":0,"minimum":0,"maximum":%d,"fuzz":0,"flat":0,"resolution":0}},""" +
+      """{"code":"ABS_MT_POSITION_Y","info":{"value":0,"minimum":0,"maximum":%d,"fuzz":0,"flat":0,"resolution":0}}]}"""
   }
 }

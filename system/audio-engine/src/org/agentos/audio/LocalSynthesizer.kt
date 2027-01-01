@@ -21,7 +21,9 @@ class LocalSynthesizer private constructor(context: Context,private val voice: L
         Log.i("TakuAudio","loaded ${voice.id} in ${SystemClock.elapsedRealtime()-started} ms")
     }
     fun generate(text: String,speed: Float,callback: (FloatArray)->Int) {
-        tts.generateWithCallback(text,voice.speaker,speed,SpeechOutputCallback(callback))
+        // Matcha leaves syllables out when it is asked to hurry, see [stretch].
+        if(!voice.bilingual || speed<=1f)tts.generateWithCallback(text,voice.speaker,speed,SpeechOutputCallback(callback))
+        else tts.generateWithCallback(text,voice.speaker,1f,SpeechOutputCallback{callback(stretch(it,sampleRate,speed))})
     }
     override fun close(){if(voice.bilingual)slot.put(this) else tts.release()}
 

@@ -61,7 +61,7 @@ export function ImportedHistory({messages, hasMore, outgoing, language}: {messag
   </View>;
 }
 
-function UserBubble({text, testID, pending = false}: {text: string; testID: string; pending?: boolean}) {
+export function UserBubble({text, testID, pending = false}: {text: string; testID: string; pending?: boolean}) {
   return <View testID={testID} style={[styles.user, pending && styles.pending]}>
     <Text selectable style={[chatType.bodyLg(containsChinese(text)), styles.userText]}>{text}</Text>
   </View>;

@@ -11,15 +11,16 @@ import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import io.github.colonelpanic8.freefall.TakuLiveHost
-import io.github.colonelpanic8.freefall.TakuLivePanelActivity
-import io.github.colonelpanic8.freefall.data.FreefallSettings
-import io.github.colonelpanic8.freefall.service.FreefallService
-import io.github.colonelpanic8.freefall.service.SessionNotice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.agentos.agent.home.R
 import org.agentos.agent.home.ScreenState
+import org.agentos.agent.live.TakuLiveHost
+import org.agentos.agent.live.TakuLivePanelActivity
+import org.agentos.agent.live.data.LiveSettings
+import org.agentos.agent.live.recording.RecordingState
+import org.agentos.agent.live.service.LiveService
+import org.agentos.agent.live.service.SessionNotice
 import org.json.JSONObject
 import java.util.UUID
 
@@ -31,6 +32,7 @@ internal object SystemTakuLive {
   private val running = MutableStateFlow(false)
   val active = running.asStateFlow()
   private var id: String? = null
+  val sessionId get() = id
   private var sharing = false
 
   /** The shared app is in front: capture may begin, or go on after a pause. */
@@ -85,7 +87,7 @@ internal object SystemTakuLive {
   }
 
   /** A read must not create the host: it owns the account store. */
-  private fun settings(context: Context): FreefallSettings = TakuLiveHost.current?.settings ?: FreefallSettings(context)
+  private fun settings(context: Context): LiveSettings = TakuLiveHost.current?.settings ?: LiveSettings(context)
 
   /**
    * After a boot or an update, when the screen service comes up: the first long press should not pay for loading. The
@@ -127,11 +129,11 @@ internal object SystemTakuLive {
   private fun missing(context: Context): TakuLiveLongPress.Missing? {
     val host = TakuLiveHost.get(context)
     return TakuLiveLongPress.missing(
-      signedIn = host.accountStore.signedIn,
+      signedIn = host.controller.hasAccount,
       screenService = HaiProScreenService.available(),
       liveVoice = host.settings.current.liveMic,
       microphone = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-      notifications = FreefallService.notificationsEnabled(context),
+      notifications = LiveService.notificationsEnabled(context),
     )
   }
 
@@ -245,6 +247,12 @@ internal object SystemTakuLive {
       })
       put("micMuted", permit() == null || state?.micMuted != false)
       val settings = settings(context).current
+      // Read only: the user decides in the panel who receives the screen and the microphone.
+      put("backend", settings.backend.name)
+      put("qwenKeySaved", settings.qwenKeySavedAt != 0L)
+      // The film stays on the phone, but it is the user who is in it.
+      put("recordSession", settings.recordSession)
+      put("recording", host?.controller?.recording?.value is RecordingState.Running)
       put("longPressStart", settings.longPressStart)
       put("longPressConsent", settings.longPressConsent)
       put("speech", settings.speech)

@@ -61,6 +61,18 @@ internal object TakuLiveApps {
     }
   }
 
+  /** Whether there is one app that is called exactly this. False while nobody knows yet. */
+  fun isName(name: String): Boolean = installed.filter { app -> app.names.any { words(it).joinToString("") == words(name).joinToString("") } }.distinctBy { it.pkg }.size == 1
+
+  /** Every name of every app. */
+  fun names(): List<String> = installed.flatMap { it.names }
+
+  private val reader by lazy(::pinyin)
+
+  /** How a Chinese character is read, or itself when this phone cannot tell. */
+  fun syllable(char: Char): String =
+    if (Build.VERSION.SDK_INT < 29) char.toString() else reader?.transliterate(char.toString()) ?: char.toString()
+
   private fun unclear(name: String, found: List<Named>): String {
     val asked = name.trim().take(40)
     if (found.isEmpty()) return "No installed app is called \"$asked\". Try its other Chinese or English name."

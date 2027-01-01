@@ -3,11 +3,11 @@ package org.agentos.agent.home.rig
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.core.graphics.createBitmap
-import io.github.colonelpanic8.freefall.control.ScreenPoint
-import io.github.colonelpanic8.freefall.skydive.ModelView
 import kotlinx.coroutines.runBlocking
 import org.agentos.agent.home.assistant.HaiProScreenService
 import org.agentos.agent.home.rig.RigActivity.Page
+import org.agentos.agent.live.control.ScreenPoint
+import org.agentos.agent.live.skydive.ModelView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule

@@ -8,18 +8,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.colonelpanic8.freefall.SessionUiState
-import io.github.colonelpanic8.freefall.auth.ChatGptAccount
-import io.github.colonelpanic8.freefall.auth.SignInState
-import io.github.colonelpanic8.freefall.data.SettingsSnapshot
-import io.github.colonelpanic8.freefall.data.SpeechVoice
-import io.github.colonelpanic8.freefall.data.ThemeMode
-import io.github.colonelpanic8.freefall.skydive.PhoneActionStep
-import io.github.colonelpanic8.freefall.skydive.SessionPhase
-import io.github.colonelpanic8.freefall.ui.PanelActions
-import io.github.colonelpanic8.freefall.ui.PanelState
-import io.github.colonelpanic8.freefall.ui.TakuLivePanel
 import org.agentos.agent.home.design.TakuTheme
+import org.agentos.agent.live.SessionUiState
+import org.agentos.agent.live.auth.ChatGptAccount
+import org.agentos.agent.live.auth.SignInState
+import org.agentos.agent.live.data.LiveBackend
+import org.agentos.agent.live.data.SettingsSnapshot
+import org.agentos.agent.live.data.SpeechVoice
+import org.agentos.agent.live.data.ThemeMode
+import org.agentos.agent.live.skydive.PhoneActionStep
+import org.agentos.agent.live.recording.RecordingState
+import org.agentos.agent.live.skydive.SessionPhase
+import org.agentos.agent.live.ui.PanelActions
+import org.agentos.agent.live.ui.PanelState
+import org.agentos.agent.live.ui.TakuLivePanel
 import org.junit.Test
 import java.io.File
 
@@ -56,11 +58,21 @@ class PanelPicturesTest {
     override fun setSpeechVoice(voice: SpeechVoice) = Unit
     override fun setSpeechSpeed(speed: Float) = Unit
     override fun setFishKey(key: String?) = true
+    override fun setBackend(backend: LiveBackend) = Unit
+    override fun setQwenKey(key: String?) = true
+    override fun setQwenWorkspace(text: String) = true
+    override fun setLocalUrl(text: String) = true
+    override fun setDailyLimit(yuan: Int) = Unit
+    override fun setRecordSession(on: Boolean) = Unit
+    override fun setApproveInAdvance(on: Boolean) = Unit
+    override fun setFishWhole(on: Boolean) = Unit
     override fun togglePreview() = Unit
     override fun setEffort(effort: String) = Unit
     override fun setThemeMode(mode: ThemeMode) = Unit
   }
 
+  private val qwen = SettingsSnapshot(backend = LiveBackend.QWEN, qwenKeySavedAt = 1, qwenWorkspace = "ws-example")
+  private val local = SettingsSnapshot(backend = LiveBackend.LOCAL)
   private val plus = ChatGptAccount(null, "plus")
   private val ready = PanelState(account = plus, screenReady = true)
   private val steps = listOf("打开「计算器」", "点按 7", "点按 +", "点按 8").mapIndexed { i, s -> PhoneActionStep(i + 1, "tap", s, if (i == 2) "not_dispatched" else "ok") }
@@ -75,7 +87,18 @@ class PanelPicturesTest {
     "consent" to ready.copy(confirming = true),
     "connecting" to ready.copy(session = SessionUiState(active = true)),
     "paused" to ready.copy(session = SessionUiState(active = true, phase = SessionPhase.LISTENING, steps = steps, latestReply = "已经打开计算器。")),
-    "settings" to ready.copy(settingsOpen = true),
+    "filming" to ready.copy(session = SessionUiState(active = true, phase = SessionPhase.LISTENING),
+      recording = RecordingState.Running(System.currentTimeMillis() - 83_000)),
+    "settings" to ready.copy(settingsOpen = true, settings = SettingsSnapshot(speech = false, recordSession = true),
+      recording = RecordingState.Saved("Movies/TakuLive/taku_live_20261217_200500.mp4")),
+    "qwen-setup" to PanelState(settings = qwen.copy(qwenKeySavedAt = 0)),
+    "qwen-ready" to PanelState(settings = qwen, screenReady = true),
+    "qwen-consent" to PanelState(settings = qwen, screenReady = true, confirming = true),
+    "qwen-settings" to PanelState(settings = qwen, screenReady = true, settingsOpen = true),
+    "qwen-settings-new" to PanelState(settings = qwen.copy(qwenKeySavedAt = 0, qwenWorkspace = ""), screenReady = true, settingsOpen = true),
+    "local-ready" to PanelState(settings = local, screenReady = true),
+    "local-consent" to PanelState(settings = local, screenReady = true, confirming = true),
+    "local-settings" to PanelState(settings = local, screenReady = true, settingsOpen = true),
     "settings-fish" to ready.copy(settingsOpen = true, settings = SettingsSnapshot(speechVoice = SpeechVoice.RADIO_HOST, fishKeySavedAt = 1)),
   )
 

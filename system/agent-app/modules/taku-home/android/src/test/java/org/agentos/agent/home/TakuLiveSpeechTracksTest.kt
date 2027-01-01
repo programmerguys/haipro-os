@@ -1,11 +1,11 @@
 package org.agentos.agent.home
 
-import io.github.colonelpanic8.freefall.data.SettingsSnapshot
-import io.github.colonelpanic8.freefall.data.SpeechVoice
-import io.github.colonelpanic8.freefall.ui.speechVoiceStatus
 import org.agentos.agent.home.assistant.SpeechFlow
 import org.agentos.agent.home.assistant.SpeechText
 import org.agentos.agent.home.assistant.SpeechTracks
+import org.agentos.agent.live.data.SettingsSnapshot
+import org.agentos.agent.live.data.SpeechVoice
+import org.agentos.agent.live.ui.speechVoiceStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

@@ -33,9 +33,9 @@ test('the registry ships empty, so the live desktop is one page of icons and not
 test('with no subpage LiveHomeRoot renders the very desktop element it always did: no pager in the tree', () => {
   assert.match(root, /const SUBPAGES = arrangeSubpages\(liveSubpages\);/);
   assert.match(root, /const desktop = <LiveHomeDesktop \{\.\.\.props\} bridge=\{home\} language=\{language\}\/>;\n {2}return <LiveHomeBoundary bridge=\{home\}>\n {4}\{desktopOnly\(SUBPAGES\) \? desktop : <LiveSubpagePager order=\{SUBPAGES\} desktop=\{desktop\} /);
-  // The icon page's own view (grid, folder sheet, menus) is untouched by the pager.
+  // The icon page's own view (grid with its flight card, folder sheet, menus) is untouched by the pager.
   const view = root.slice(root.indexOf('return <View ref={rootRef}'), root.indexOf('/**\n * A render error'));
-  assert.deepEqual([...view.matchAll(/<([A-Z]\w+)/g)].map(m => m[1]), ['View', 'DesktopGrid', 'FolderSheet', 'LauncherMenu']);
+  assert.deepEqual([...view.matchAll(/<([A-Z]\w+)/g)].map(m => m[1]), ['View', 'DesktopGrid', 'HomeFlight', 'FolderSheet', 'LauncherMenu']);
   assert.doesNotMatch(view, /Subpage/);
 });
 

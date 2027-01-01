@@ -48,8 +48,10 @@ internal object ScreenAccess {
     fun permissionDialog() = focused?.let(owners::get)?.endsWith(".permissioncontroller") == true
   }
 
-  data class Frame(val revision: Long, val width: Int, val height: Int, val deliveredAt: Long) {
-    fun current(nowRevision: Long, w: Int, h: Int, now: Long) =
-      nowRevision == revision && w == width && h == height && now - deliveredAt in 0L..2000L
+  /** [number]: see [org.agentos.agent.live.control.FrameFence]. */
+  data class Frame(val number: Long, val width: Int, val height: Int, val deliveredAt: Long) {
+    /** [window]: the first number since another window came to the front. */
+    fun current(window: Long, w: Int, h: Int, now: Long) =
+      number >= window && w == width && h == height && now - deliveredAt in 0L..2000L
   }
 }

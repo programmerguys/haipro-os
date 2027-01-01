@@ -7,4 +7,4 @@
     android:canTakeScreenshot="true"
     android:canRetrieveWindowContent="true"
     android:description="@string/taku_live_service_description"
-    android:settingsActivity="io.github.colonelpanic8.freefall.TakuLivePanelActivity" />
+    android:settingsActivity="org.agentos.agent.live.TakuLivePanelActivity" />

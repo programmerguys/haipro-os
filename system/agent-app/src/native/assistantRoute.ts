@@ -17,7 +17,7 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
   const nativeLink = path.startsWith(scheme);
   const local = nativeLink ? path.slice(scheme.length) : path;
   if (nativeLink && (local === '' || local === '/')) return '/';
-  const match = /^\/?(task-detail|system-ai|connect|workspaces|plugin-market|proactive-events|assistant-suggestion|assistant-management)\/?(?:\?([^#]*))?$/.exec(local);
+  const match = /^\/?(task-detail|system-ai|connect|workspaces|plugin-market|proactive-events|assistant-suggestion|assistant-management|remote-task)\/?(?:\?([^#]*))?$/.exec(local);
   if (!match) return path;
   const [, name, query] = match;
   const route = `/${name}`;
@@ -38,6 +38,13 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
       // Proactivity, optionally opened on one event source.
       const source = one(params, 'source');
       return source && /^[a-z][a-z0-9_.-]{1,63}$/.test(source) ? `${route}?source=${source}` : route;
+    }
+    if (name === 'remote-task') {
+      // A run on a computer, or the one that is just being handed over under this title, which has no ID yet.
+      const taskId = one(params, 'taskId');
+      if (taskId && /^dg_[0-9a-f]{8,32}$/.test(taskId)) return `${route}?taskId=${taskId}`;
+      const title = one(params, 'title'), since = one(params, 'since');
+      return title && title.length <= 120 && since && /^[0-9]{13}$/.test(since) ? `${route}?title=${encodeURIComponent(title)}&since=${since}` : route;
     }
     if (name === 'assistant-suggestion') {
       const captureId = one(params, 'captureId');

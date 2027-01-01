@@ -8,11 +8,11 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import androidx.annotation.RequiresApi
-import io.github.colonelpanic8.freefall.control.ScreenGesture
-import io.github.colonelpanic8.freefall.control.ScreenPrimitives
-import io.github.colonelpanic8.freefall.control.TextEdit
-import io.github.colonelpanic8.freefall.skydive.SkydiveRejected
 import kotlinx.coroutines.delay
+import org.agentos.agent.live.control.ScreenGesture
+import org.agentos.agent.live.control.ScreenPrimitives
+import org.agentos.agent.live.control.TextEdit
+import org.agentos.agent.live.skydive.SkydiveRejected
 
 /**
  * Types into the focused field through the accessibility input connection, next to the user's own
@@ -20,6 +20,10 @@ import kotlinx.coroutines.delay
  */
 @RequiresApi(33)
 internal class ScreenKeyboard(service: AccessibilityService) : InputMethod(service) {
+
+  /** The last text went into a password field, so it must not be kept anywhere. */
+  @Volatile var typedSecret = false
+    private set
 
   /** Main thread. Commands go to the app in order, so nothing waits for an answer. [allowed] is asked again after waiting. */
   suspend fun perform(action: ScreenGesture.Keyboard, allowed: () -> Boolean) {
@@ -33,6 +37,7 @@ internal class ScreenKeyboard(service: AccessibilityService) : InputMethod(servi
     val field = currentInputEditorInfo
     val connection = currentInputConnection
     if (field == null || connection == null) throw SkydiveRejected(NO_FIELD)
+    typedSecret = action is ScreenGesture.Type && isPassword(field.inputType)
     when (action) {
       is ScreenGesture.Type ->
         // Terminals and games only understand keys, and Android turns no more than one character at a time into them.
@@ -76,6 +81,16 @@ internal class ScreenKeyboard(service: AccessibilityService) : InputMethod(servi
     private val MODIFIER_KEYS = mapOf(
       ScreenPrimitives.META_SHIFT to KeyEvent.KEYCODE_SHIFT_LEFT, ScreenPrimitives.META_CTRL to KeyEvent.KEYCODE_CTRL_LEFT,
     )
+
+    fun isPassword(inputType: Int): Boolean {
+      val variation = inputType and InputType.TYPE_MASK_VARIATION
+      return when (inputType and InputType.TYPE_MASK_CLASS) {
+        InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+          variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD || variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        else -> false
+      }
+    }
 
     /** What Enter means on the on-screen keyboard: the field's own action, or null for the plain key. */
     fun enterAction(imeOptions: Int): Int? {

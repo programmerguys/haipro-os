@@ -3,8 +3,8 @@ package org.agentos.agent.home.rig
 import android.Manifest
 import android.app.UiAutomation
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.colonelpanic8.freefall.control.ScreenPoint
 import org.agentos.agent.home.assistant.SystemTakuLive
+import org.agentos.agent.live.control.ScreenPoint
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule

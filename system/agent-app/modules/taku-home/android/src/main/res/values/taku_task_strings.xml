@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A task handed over in Taku Live, on the island. %1$s is the worker that really has it. -->
+<resources>
+  <string name="taku_task_codex">Codex</string>
+  <string name="taku_task_taku">Taku</string>
+  <string name="taku_task_sending">Sending to %1$s</string>
+  <string name="taku_task_sent">Sent to %1$s</string>
+  <string name="taku_task_working">%1$s is working</string>
+  <string name="taku_task_asks">%1$s needs you</string>
+  <string name="taku_task_done">%1$s finished</string>
+  <string name="taku_task_failed">%1$s didn\'t finish</string>
+  <string name="taku_task_unsent">Couldn\'t send to %1$s</string>
+  <string name="taku_task_stopped">%1$s stopped</string>
+  <string name="taku_task_screen_sending">Opening background screen</string>
+  <string name="taku_task_screen_working">Background screen running</string>
+  <string name="taku_task_screen_asks">Background screen needs you</string>
+  <string name="taku_task_screen_done">Background screen finished</string>
+  <string name="taku_task_screen_failed">Background screen didn\'t finish</string>
+  <string name="taku_task_screen_unsent">Couldn\'t open background screen</string>
+  <string name="taku_task_screen_stopped">Background screen stopped</string>
+  <string name="taku_task_pill_screen">Background</string>
+  <string name="taku_task_pill_asks">Needs you</string>
+  <string name="taku_task_pill_done">Done</string>
+  <string name="taku_task_pill_failed">Didn\'t finish</string>
+  <string name="taku_task_pill_unsent">Not sent</string>
+  <string name="taku_task_pill_stopped">Stopped</string>
+  <string name="taku_task_open">Open</string>
+</resources>

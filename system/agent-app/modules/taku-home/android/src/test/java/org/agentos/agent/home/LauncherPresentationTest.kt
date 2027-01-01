@@ -70,6 +70,19 @@ class LauncherPresentationTest {
     assertTrue(Regex("android:name=\"${Regex.escape(lab)}\"[^>]*android:label=\"Live Lab\"").containsMatchIn(manifest))
   }
 
+  @Test fun takuLiveHasItsOwnIconThatOpensThePanel() {
+    val home = "org.agentos.agent"
+    val icon = "org.agentos.agent.live.TakuLiveIcon"
+    assertTrue(LauncherPresentation.listed(home, home, icon))
+    val key = "$home/.live.TakuLiveIcon"
+    val apps = listOf(app("org.agentos.assistant"), app("org.agentos.memory"), LaunchableApp(key, home, "Taku Live", false, false, -1, null))
+    assertTrue(LauncherPresentation.grid(apps).contains(Slot.App(key)))
+    val alias = Regex("<activity-alias android:name=\"${Regex.escape(icon)}\".*?</activity-alias>", RegexOption.DOT_MATCHES_ALL)
+      .find(File("src/main/AndroidManifest.xml").readText())!!.value
+    assertTrue(alias.contains("android:targetActivity=\"org.agentos.agent.live.TakuLivePanelActivity\""))
+    assertTrue(alias.contains("android.intent.category.LAUNCHER"))
+  }
+
   @Test fun homeActivityKeepsItsHomeEntryAndOnlyItDeclaresHome() {
     val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
       .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
@@ -82,8 +95,8 @@ class LauncherPresentationTest {
       .single { "android.intent.category.HOME" in it.names("category") }
     assertEquals(listOf("android.intent.action.MAIN"), homeFilter.names("action"))
     assertEquals(setOf("android.intent.category.HOME", "android.intent.category.DEFAULT"), homeFilter.names("category").toSet())
-    // The library manifest adds no launcher icon of its own; the app's only one is MainActivity's
-    // generated MAIN/LAUNCHER filter, which Home lists as Taku (LauncherPresentation.ownListed).
+    // No activity here is a launcher icon by itself: Taku Live's is an alias, and Taku's is MainActivity's generated
+    // MAIN/LAUNCHER filter (LauncherPresentation.ownListed).
     for (activity in activities) {
       val categories = activity.names("category")
       assertFalse(activity.getAttributeNS(ns, "name"), "android.intent.category.LAUNCHER" in categories)

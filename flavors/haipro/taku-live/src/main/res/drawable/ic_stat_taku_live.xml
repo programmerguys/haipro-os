@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Taku mark, as a silhouette for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="460"
+    android:viewportHeight="460">
+    <group android:translateX="-40" android:translateY="-15">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M260.639 86.75C257.84 86.7986 254.531 89.561 247.918 95.0887L73.2966 241.042C71.6147 242.449 70.7739 243.152 70.1706 244.013C69.6363 244.777 69.2413 245.628 69.0023 246.528C68.7324 247.545 68.7365 248.641 68.7453 250.835L69.208 365.415C69.2427 374.035 69.2604 378.346 71.028 380.519C72.5648 382.407 74.8853 383.486 77.3201 383.445C80.1211 383.395 83.4282 380.631 90.0421 375.102L264.663 229.149C266.345 227.744 267.187 227.041 267.79 226.18C268.324 225.417 268.721 224.564 268.96 223.664C269.231 222.647 269.223 221.551 269.214 219.36L268.752 104.778C268.716 96.1596 268.7 91.8485 266.931 89.6751C265.395 87.7862 263.075 86.7079 260.639 86.75Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M278,305 A97,98 0,1 0,472 305 A97,98 0,1 0,278 305 Z" />
+    </group>
+</vector>

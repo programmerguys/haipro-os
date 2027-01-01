@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Taku Live 派出去的任务在灵动岛上的文字。%1$s 是真正接手的一方。 -->
+<resources>
+  <string name="taku_task_codex">Codex</string>
+  <string name="taku_task_taku">Taku</string>
+  <string name="taku_task_sending">正在派给 %1$s</string>
+  <string name="taku_task_sent">已派给 %1$s</string>
+  <string name="taku_task_working">%1$s 正在处理</string>
+  <string name="taku_task_asks">%1$s 等你确认</string>
+  <string name="taku_task_done">%1$s 已完成</string>
+  <string name="taku_task_failed">%1$s 没做完</string>
+  <string name="taku_task_unsent">没能派给 %1$s</string>
+  <string name="taku_task_stopped">%1$s 已停止</string>
+  <string name="taku_task_screen_sending">正在打开后台屏</string>
+  <string name="taku_task_screen_working">后台屏运行中</string>
+  <string name="taku_task_screen_asks">后台屏等你确认</string>
+  <string name="taku_task_screen_done">后台屏已完成</string>
+  <string name="taku_task_screen_failed">后台屏没做完</string>
+  <string name="taku_task_screen_unsent">没能打开后台屏</string>
+  <string name="taku_task_screen_stopped">后台屏已停止</string>
+  <string name="taku_task_pill_screen">后台屏</string>
+  <string name="taku_task_pill_asks">等你</string>
+  <string name="taku_task_pill_done">已完成</string>
+  <string name="taku_task_pill_failed">没做完</string>
+  <string name="taku_task_pill_unsent">没派出</string>
+  <string name="taku_task_pill_stopped">已停止</string>
+  <string name="taku_task_open">打开</string>
+</resources>

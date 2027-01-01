@@ -1,20 +1,20 @@
 package org.agentos.agent.home
 
-import io.github.colonelpanic8.freefall.data.SettingsSnapshot
-import io.github.colonelpanic8.freefall.service.LiveCue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.agentos.agent.home.assistant.AssistantException
 import org.agentos.agent.home.assistant.HomeAssistantAccess
+import org.agentos.agent.home.assistant.SystemAssistantEntry
 import org.agentos.agent.home.assistant.TakuLiveLongPress
 import org.agentos.agent.home.assistant.TakuLiveLongPress.Action
 import org.agentos.agent.home.assistant.TakuLiveLongPress.Missing
-import io.github.colonelpanic8.freefall.data.SpeechVoice
 import org.agentos.agent.home.assistant.TakuLiveOptions
-import org.agentos.agent.home.assistant.SystemAssistantEntry
 import org.agentos.agent.home.assistant.allowsHomeAssistantCall
 import org.agentos.agent.home.fusion.core.FusionSnapshot.SideKey
+import org.agentos.agent.live.data.SettingsSnapshot
+import org.agentos.agent.live.data.SpeechVoice
+import org.agentos.agent.live.service.LiveCue
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

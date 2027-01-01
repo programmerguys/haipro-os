@@ -148,7 +148,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val sideKey = try { org.agentos.agent.home.fusion.core.FusionHost.feed.value.sidekey } catch (_: RuntimeException) { null }
     usedByTakuLive = if (longPressEndsTakuLive(route, suggestion, SystemTakuLive.active.value)) {
       SystemTakuLive.stop()
-      io.github.colonelpanic8.freefall.service.SessionNotice.show(ctx, ctx.getString(R.string.assistant_taku_live_ended))
+      org.agentos.agent.live.service.SessionNotice.show(ctx, ctx.getString(R.string.assistant_taku_live_ended))
       true
     } else !suggestion && route == SystemAssistantEntry.Route.Hardware &&
       SystemTakuLive.longPress(ctx, TakuLiveLongPress.physical(args?.getString(SystemAssistantEntry.TRIGGER),

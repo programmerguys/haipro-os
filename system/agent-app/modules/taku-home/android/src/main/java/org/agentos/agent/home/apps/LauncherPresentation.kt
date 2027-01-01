@@ -34,10 +34,11 @@ object LauncherPresentation {
   /**
    * This package's launcher activities that do get a Home slot, each a standalone icon (never in the Taku folder):
    * Taku itself, the conversation (MainActivity, the standalone Agent: there is no -1 page, so its icon is one of the
-   * ways to it, see StandaloneAgent), and Live Lab (taku-agent livelab/LiveLabActivity.kt), the on-phone test bench,
-   * whose whole point is one tap from Home.
+   * ways to it, see StandaloneAgent), Live Lab (taku-agent livelab/LiveLabActivity.kt), the on-phone test bench, whose
+   * whole point is one tap from Home, and Taku Live's panel with its settings.
    */
-  val ownListed = setOf("org.agentos.agent.MainActivity", "org.agentos.agent.bridge.livelab.LiveLabActivity")
+  val ownListed = setOf("org.agentos.agent.MainActivity", "org.agentos.agent.bridge.livelab.LiveLabActivity",
+    "org.agentos.agent.live.TakuLiveIcon")
 
   /**
    * Whether a launcher activity gets a Home slot. This package lists only [ownListed]: Home itself is the desktop and
@@ -56,7 +57,7 @@ object LauncherPresentation {
 
   /** Keep every installed activity discoverable, grouping only our shipped Taku apps. */
   fun grid(apps: List<LaunchableApp>, folderName: String = "Taku"): List<Slot> {
-    // Taku and Live Lab stay standalone icons: each is useful only one tap away.
+    // They stay standalone icons: each is useful only one tap away.
     val taku = apps.filter { it.packageName in takuIcons && className(it.key) !in ownListed }.map { it.key }
     val grouped = if (taku.size >= 2) taku.toSet() else emptySet()
     val priority = listOf("phone", "browser", "message", "camera")

@@ -439,11 +439,12 @@ test('every bridge call is wired: list, layout, package changes, launch, app inf
   assert.match(root, /const arranged = arrange\(desk\.apps, ungroup\(current, id\)\);\n {4}saved\.current = arranged\.layout;\n {4}setDesk\(\{\.\.\.desk, slots: arranged\.slots\}\);\n {4}void bridge\.saveLayout\(arranged\.layout\);/);
 });
 
-test('the page adds nothing to the stock desktop: no header, clock, search, dock, mode switch or edge fade', () => {
+test('the page adds nothing to the stock desktop but the flight card its owner asked for: no clock, search, dock, mode switch or edge fade', () => {
   // subpages/ holds the boards an agent adds beside the icon page (empty registry as shipped: subpages.test.mjs).
   // HotReload.tsx/hotReloadModel.ts: the auto hot reload's pill and layout transition (hotReload.test.mjs);
   // liveKit.ts: what a hot-cut file may import, kept in the base bundle (openAgent.test.mjs: its way to Taku).
-  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'HotReload.tsx', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'hotReload.test.mjs', 'hotReloadModel.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'liveKit.ts', 'livehome.test.mjs', 'openAgent.test.mjs', 'shots', 'subpages', 'subpages.test.mjs']);
+  // flight/: the owner's flight card above the icons, the page's one addition (flight.test.mjs).
+  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'HotReload.tsx', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'flight', 'flight.test.mjs', 'homeBridgeContract.ts', 'hotReload.test.mjs', 'hotReloadModel.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'liveKit.ts', 'livehome.test.mjs', 'openAgent.test.mjs', 'shots', 'subpages', 'subpages.test.mjs']);
   for (const file of PAGE_FILES) {
     const source = read(file);
     assert.doesNotMatch(source, /Orbit|Masthead|ControlCapsule|SearchField|TextInput|EdgeBlur|PanResponder|useClock|clockText/, `${file}: nothing but the desktop`);
@@ -451,9 +452,9 @@ test('the page adds nothing to the stock desktop: no header, clock, search, dock
     assert.doesNotMatch(source, /\bdock\b/i, `${file}: the stock desktop has no dock`);
     assert.doesNotMatch(source, /textShadow|LinearGradient|linear-gradient|maskImage/, `${file}: no glow, gradient or fade over the wallpaper`);
   }
-  // The grid is the only thing on the page; what floats over it exists only while it is open.
+  // The grid (with the flight card as its header) is the only thing on the page; what floats over it exists only while it is open.
   const view = root.slice(root.indexOf('return <View ref={rootRef}'), root.indexOf('/**\n * A render error'));
-  assert.deepEqual([...view.matchAll(/<([A-Z]\w+)/g)].map(m => m[1]), ['View', 'DesktopGrid', 'FolderSheet', 'LauncherMenu']);
+  assert.deepEqual([...view.matchAll(/<([A-Z]\w+)/g)].map(m => m[1]), ['View', 'DesktopGrid', 'HomeFlight', 'FolderSheet', 'LauncherMenu']);
   assert.match(view, /\{desk && size && folder \? <FolderSheet /);
   assert.match(view, /\{liveMenu && size \? <LauncherMenu /);
   // The way back to the native desktop is one row of the menu a long press on empty space opens, nowhere else.

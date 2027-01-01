@@ -1235,8 +1235,12 @@ All five methods on `$A` require `taku.root`, including status. They share the
 controller and settings used by the **Taku Live** panel in the
 power-button overlay. During a session, long-pressing the power button ends it
 instead of opening the overlay, and so does locking the phone.
-This unofficial integration requires no Shizuku or separate Freefall app.
-It speaks OpenAI's Skydive protocol without an official Android SDK.
+This unofficial integration requires no Shizuku and no separate app.
+By default it speaks OpenAI's Skydive protocol without an official Android SDK.
+In the panel's settings the user can switch to Alibaba Cloud's Qwen Omni, with
+their own API key. The screen and voice then go to Alibaba Cloud instead.
+A third choice is a small model on a computer in the user's own network. It is
+free. Only the screen goes to that computer: the phone recognizes speech itself.
 
 The user must personally enable **Taku Live** in Android Accessibility
 settings. Each session needs the user's confirmation in the panel, or a physical
@@ -1270,8 +1274,27 @@ Settings count as `CLEAR`. A `SYSTEM_DIALOG` pause ends by itself once the user 
 answered the dialog. After any other pause only the user can resume sharing, from the
 panel. Read back after transitions.
 
+A touch by the user ends whatever the model is doing. The session stays open and goes
+on when the user asks for more. A tap that another tool injects into the main screen,
+such as `input tap`, counts as the user's, so do not act there during a session.
+
 Tasks that the user speaks in a session arrive in the chat named **Taku Live 语音任务**
 (**Taku Live voice tasks** in English).
+
+Every session leaves a log of JSON lines: what each answer of the model cost, how
+long it took, what the user said and what became of every action. The phone keeps
+the newest 30. Read them when the user asks about the cost, speed or mistakes of a
+session, and treat them as private conversation content:
+
+```sh
+content read --uri content://org.agentos.agent.home-assistant/taku-live-logs         # names, newest first
+content read --uri content://org.agentos.agent.home-assistant/taku-live-logs/latest  # or a name; the last line is the summary
+```
+
+`taku-live-get` reports `backend` (`SKYDIVE` or `QWEN`) and `qwenKeySaved`. Both
+are read-only here, because the backend decides who receives the screen and the
+voice: ask the user to change it in the panel's settings. Never ask for the key in
+chat.
 
 `taku-live-get` also reports the settings `longPressStart`, `longPressConsent`,
 `speech` (the session may talk when it needs to, on by default; marks are always silent) and `speechVoice`, plus

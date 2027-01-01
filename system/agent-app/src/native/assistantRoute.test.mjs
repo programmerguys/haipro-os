@@ -16,6 +16,17 @@ test('invalid task links land on the readable task error without an ID', () => {
   }
 });
 
+test('a computer’s run opens by its ID, and one that is still being handed over by its title and time', () => {
+  const taskId = 'dg_0123456789abcdef01234567';
+  for (const initial of [true, false]) assert.equal(open(`taku-agent:///remote-task?taskId=${taskId}`, initial), `/remote-task?taskId=${taskId}`);
+  const title = '帮我整理 release notes & 发给我';
+  assert.equal(open(`taku-agent:///remote-task?title=${encodeURIComponent(title)}&since=1765000000000`),
+    `/remote-task?title=${encodeURIComponent(title)}&since=1765000000000`);
+  for (const query of ['', 'taskId=dg_..%2fx', 'taskId=dg_ABC', 'title=Only', 'title=x&since=soon', `title=${'x'.repeat(121)}&since=1765000000000`]) {
+    assert.equal(open(`taku-agent:///remote-task?${query}`), '/remote-task');
+  }
+});
+
 test('other assistant links keep their own destinations and validated parameters', () => {
   const threadId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const lease = `threadId=${threadId}&screenKey=task-1234567890abcdef1234&generation=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb`;

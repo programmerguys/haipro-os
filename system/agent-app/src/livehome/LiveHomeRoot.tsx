@@ -27,6 +27,7 @@ import {useHotBundleFirstFrame} from '../native/hotBundle';
 import {appKey, home, type HomeApp, type HomeBridge} from './HomeBridge';
 import {PAGE, arrange, glyphRoles, normalizeLayout, sameArrangement, ungroup, type LiveHomeLayout, type Rect, type Slot} from './liveHomeGrid';
 import {DesktopGrid, FolderSheet, LauncherMenu, type MenuAction, type PressedIcon} from './LiveHomeParts';
+import {HomeFlight} from './flight/FlightCard';
 import {copy} from './liveHomeTheme';
 import {themeFor} from '../liveshell/designTokens';
 import {liveSubpages} from './subpages/registry';
@@ -230,6 +231,7 @@ export function LiveHomeDesktop({topInset = 65, bottomInset = 150, bridge, langu
 
   return <View ref={rootRef} collapsable={false} style={styles.root} onLayout={onLayout}>
     {desk && size ? <DesktopGrid slots={desk.slots} glyphs={desk.glyphs} width={size.width} height={size.height} top={topInset - PAGE.gridLift} bottom={bottomInset}
+      header={<HomeFlight pageWidth={size.width} language={language}/>}
       onLaunch={launch} onAppMenu={openAppMenu} onOpenFolder={setOpenFolder} onFolderMenu={openFolderMenu} onPageMenu={openPageMenu} onDrawn={onDrawn}/> : null}
     {desk && size && folder ? <FolderSheet key={folder.id} name={folder.name} apps={folder.apps} glyphs={desk.glyphs} pageWidth={size.width}
       title={text.folder(folder.name)} closeLabel={text.close} onLaunch={launch} onAppMenu={openAppMenu} onClose={() => setOpenFolder(null)}/> : null}

@@ -44,6 +44,8 @@ export const RUN_POLL_MS = 2000;
 /** Failed reads in a row, with nothing read yet, before the sheet says the record cannot be read. */
 export const FAIL_AFTER = 3;
 const EVENT_PAGE = 200;
+/** A long run is read to its end at once, but never more than this in one go. */
+const EVENT_PAGES = 25;
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
@@ -153,12 +155,17 @@ export class TaskRunFeed {
   }
 
   private async readEvents(taskId: string): Promise<StripStatus> {
-    const answer = record(await this.calls.delegates('events', {taskId, afterSeq: this.afterSeq, limit: EVENT_PAGE}));
-    if (answer.cursorReset === true) { this.events = []; this.afterSeq = 0; }
-    const rows = Array.isArray(answer.events) ? answer.events : [];
-    this.events.push(...rows);
-    const next = answer.nextSeq;
-    if (typeof next === 'number' && Number.isInteger(next) && next >= this.afterSeq) this.afterSeq = next;
+    let answer: Record<string, unknown> = {};
+    for (let page = 0; page < EVENT_PAGES; page++) {
+      answer = record(await this.calls.delegates('events', {taskId, afterSeq: this.afterSeq, limit: EVENT_PAGE}));
+      if (answer.cursorReset === true) { this.events = []; this.afterSeq = 0; }
+      const rows = Array.isArray(answer.events) ? answer.events : [];
+      this.events.push(...rows);
+      const before = this.afterSeq, next = answer.nextSeq;
+      if (typeof next === 'number' && Number.isInteger(next) && next >= this.afterSeq) this.afterSeq = next;
+      // A finished run is not read again, so what one answer had no room for is fetched now.
+      if (!rows.length || this.afterSeq === before || typeof answer.lastSeq !== 'number' || answer.lastSeq <= this.afterSeq) break;
+    }
     if (typeof answer.prompt === 'string' && answer.prompt.trim()) this.recordedPrompt = answer.prompt.trim();
     if (Array.isArray(answer.steers)) this.recordedSteers = parseRecordedSteers(answer.steers);
     const card = parseDelegation(answer.card);

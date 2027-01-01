@@ -12,7 +12,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
-import io.github.colonelpanic8.freefall.data.FreefallSettings
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -20,6 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.agentos.agent.live.data.LiveSettings
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.ExecutionException
@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit
 @RequiresApi(26)
 internal class FishSpeech(
   context: Context,
-  private val settings: FreefallSettings,
+  private val settings: LiveSettings,
   private val onSpeaking: (Boolean) -> Unit,
   private val onEnd: (SpeechTracks.End) -> Unit,
   /** The server did not accept the key of this [account]. */
@@ -110,7 +110,7 @@ internal class FishSpeech(
         Log.i(TAG, "speech: online voice ended, ${reply.delivery}")
         onEnd(end)
       }
-    })
+    }, whole = settings.current.fishWhole)
     current = reply
     reply.start()
   }
@@ -215,13 +215,15 @@ internal class FishSpeech(
   }
 }
 
-/** One online reply: a 16-bit mono stream that is played while it still arrives. */
+/** One online reply: a 16-bit mono stream that is played while it still arrives, or only once it is [whole]. */
 internal class FishReply(
   private val call: Call,
   private val main: Executor,
   private val sound: Sound,
-  private val firstMs: Long = FIRST_MS,
-  private val stallMs: Long = STALL_MS,
+  private val whole: Boolean = false,
+  private val firstMs: Long = if (whole) WHOLE_STALL_MS else FIRST_MS,
+  private val stallMs: Long = if (whole) WHOLE_STALL_MS else STALL_MS,
+  private val wholeMs: Long = WHOLE_MS,
 ) {
   /** Called on [main]. */
   interface Sound {
@@ -304,8 +306,8 @@ internal class FishReply(
     }
   }
 
-  private fun play() {
-    // A short lead bridges the gaps of a slow connection.
+  /** A short lead bridges the gaps of a slow connection, if they are short too. */
+  private fun lead(): ArrayDeque<Block> {
     val ready = ArrayDeque<Block>()
     val due = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(firstMs)
     var lead = 0
@@ -315,6 +317,26 @@ internal class FishReply(
       lead += (next as? Pcm)?.bytes?.size ?: LEAD_BYTES
     }
     if (ready.isEmpty()) ready += Broken("TIMEOUT")
+    return ready
+  }
+
+  /** Everything, or only why it did not come. Nothing has been heard then, so one voice reads the whole reply: the phone's. */
+  private fun whole(): ArrayDeque<Block> {
+    val ready = ArrayDeque<Block>()
+    val due = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wholeMs)
+    var patience = firstMs
+    while (ready.lastOrNull() != Done) {
+      val wait = minOf(TimeUnit.MILLISECONDS.toNanos(patience), due - System.nanoTime())
+      val next = blocks.poll(wait, TimeUnit.NANOSECONDS) ?: Broken("TIMEOUT")
+      if (next is Broken) return ArrayDeque(listOf(next))
+      ready += next
+      patience = stallMs
+    }
+    return ready
+  }
+
+  private fun play() {
+    val ready = if (whole) whole() else lead()
     var frames = 0L
     var end: SpeechTracks.End? = null
     while (end == null && !stopped) {
@@ -366,6 +388,13 @@ internal class FishReply(
     const val FIRST_MS = 3_000L
     /** Silence in the middle of a reply. Gaps of more than a second were measured on the same phone. */
     const val STALL_MS = 3_000L
+    /** A gap in the download of a whole reply is not heard, so it may be longer. */
+    const val WHOLE_STALL_MS = 5_000L
+    /**
+     * A whole reply that takes longer is read by the phone's own voice: the user only notices silence. On the same phone
+     * 5 s of sound took 2 to 6 s to arrive.
+     */
+    const val WHOLE_MS = 15_000L
     /** 300 ms. */
     const val LEAD_BYTES = RATE * 2 * 3 / 10
     private const val BLOCK_BYTES = 4_096

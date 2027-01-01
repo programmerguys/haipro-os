@@ -8,12 +8,19 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import org.agentos.agent.home.TakuCallerAccess
+import org.agentos.agent.home.island.TakuLiveTaskCheck
+import org.agentos.agent.home.island.TakuLiveTaskIsland
 import org.agentos.agent.home.snapshot
+import org.agentos.agent.live.TakuLiveHost
+import org.agentos.agent.live.log.SessionLogFiles
+import org.json.JSONObject
+import java.io.FileNotFoundException
+import java.io.IOException
 
 /**
  * Agent access to the home AI entry and Dynamic Island:
@@ -21,7 +28,10 @@ import org.agentos.agent.home.snapshot
  * Every method acts on the same [AssistantSession] the GUI renders.
  */
 class HomeAssistantProvider : ContentProvider() {
-  override fun onCreate() = true
+  override fun onCreate(): Boolean {
+    context?.let { app -> Thread({ TakuLiveTaskIsland.clearLeftovers(app) }, "TakuLiveLeftovers").start() }
+    return true
+  }
 
   override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
     val out = Bundle()
@@ -32,7 +42,10 @@ class HomeAssistantProvider : ContentProvider() {
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
     val allowed = appCtx != null && allowsHomeAssistantCall(method,
       systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
-      permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
+      permitted = {
+        // They put an invented task on the island, or hand over one that the user never spoke. No app and no agent may do that.
+        if (method == TakuLiveTaskCheck.METHOD || method == TakuLiveTaskCheck.SEND) TakuCallerAccess.isShell(callerUid) else TakuCallerAccess.isAllowed(appCtx, callerUid, scope)
+      },
     )
     if (!allowed) {
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
@@ -76,6 +89,8 @@ class HomeAssistantProvider : ContentProvider() {
           }
         }
       } else onMain {
+        if (method == TakuLiveTaskCheck.METHOD) return@onMain TakuLiveTaskCheck.call(ctx, p)
+        if (method == TakuLiveTaskCheck.SEND) return@onMain TakuLiveTaskCheck.send(ctx, p)
         if (method.startsWith("assistant/taku-live-")) return@onMain SystemTakuLive.call(ctx, method, p)
         if (method.startsWith("assistant/chat-voice-") || method.startsWith("assistant/reply-")) {
           val chat = ChatVoiceSession.get(ctx)
@@ -208,6 +223,30 @@ class HomeAssistantProvider : ContentProvider() {
   /** Session and voice state are main-thread owned, as in the GUI. */
   private fun <T> onMain(block: () -> T) =
     org.agentos.agent.home.MainThread.call(onTimeout = { AssistantException("TIMEOUT", "home did not respond") }, block = block)
+
+  /**
+   * Taku Live's session logs, which hold what the user said: `content read --uri content://…/taku-live-logs` lists their
+   * names, the newest first. `…/taku-live-logs/latest` and `…/taku-live-logs/<name>` are the files.
+   */
+  override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+    val ctx = context ?: throw FileNotFoundException("UNAVAILABLE")
+    if (!TakuCallerAccess.isAllowed(ctx, Binder.getCallingUid(), HomeAssistantAccess.ROOT))
+      throw FileNotFoundException("PERMISSION_DENIED: denied by App Permission Center")
+    val path = uri.pathSegments
+    if (mode != "r" || path.firstOrNull() != SessionLogFiles.DIRECTORY || path.size > 2) throw FileNotFoundException("INVALID_ARGUMENT")
+    val logs = TakuLiveHost.logs(ctx)
+    val name = path.getOrNull(1)
+    val file = if (name == null) null else logs.file(if (name == "latest") logs.names().firstOrNull().orEmpty() else name)
+      ?: throw FileNotFoundException("NOT_FOUND: no such log")
+    // Through a pipe: the caller may not open this app's files, not even handed to it.
+    return openPipeHelper(uri, "application/x-ndjson", null, file) { out, _, _, _, source ->
+      try {
+        ParcelFileDescriptor.AutoCloseOutputStream(out).use { stream ->
+          if (source == null) stream.write(logs.names().joinToString("") { "$it\n" }.toByteArray()) else source.inputStream().use { it.copyTo(stream) }
+        }
+      } catch (_: IOException) { /* The reader has left. */ }
+    }
+  }
 
   override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
   override fun getType(uri: Uri): String? = null

@@ -6,7 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import io.github.colonelpanic8.freefall.data.FreefallSettings
+import org.agentos.agent.live.data.LiveSettings
 import org.agentos.audio.AudioClient
 import org.json.JSONObject
 
@@ -16,7 +16,15 @@ import org.json.JSONObject
  * saved in Taku Audio → Local reading. The speed is Taku Live's own setting. Nothing here records:
  * `interruptible` is never set, so the Engine's SPEAK session has no microphone. Main thread only.
  */
-internal class TakuLiveVoice(context: Context, settings: FreefallSettings, onSpeaking: (Boolean) -> Unit) {
+internal class TakuLiveVoice(
+  context: Context,
+  settings: LiveSettings,
+  /** The Engine also listens for this session, see [org.agentos.agent.live.skydive.Ears]. */
+  shared: Boolean = false,
+  /** The first sound of a reply, and whose voice it is. */
+  private val onAudible: (String) -> Unit,
+  onSpeaking: (Boolean) -> Unit,
+) {
   private val app = context.applicationContext
   private val main = Handler(Looper.getMainLooper())
   private var client: AudioClient? = null
@@ -44,12 +52,15 @@ internal class TakuLiveVoice(context: Context, settings: FreefallSettings, onSpe
       main.removeCallbacks(timer)
       if (delayMs != null) main.postDelayed(timer, delayMs)
     }
-  })
+  }, shared)
   private val timer = Runnable { flow.timeout() }
   private val online: FishSpeech? = if (Build.VERSION.SDK_INT < 26) null else FishSpeech(
     app,
     settings,
-    onSpeaking = { tracks.onlineSpeaking(it) },
+    onSpeaking = {
+      tracks.onlineSpeaking(it)
+      if (it) onAudible("fish_audio")
+    },
     onEnd = { tracks.ended(it) },
     onRefused = { tracks.refused(it) },
   )
@@ -145,7 +156,10 @@ internal class TakuLiveVoice(context: Context, settings: FreefallSettings, onSpe
     if (session.isEmpty() || data.optString("sessionId") != session) return
     when (data.optString("kind")) {
       "Running" -> flow.running()
-      "Playback" -> if (data.optString("playbackState") == "chunkComplete") flow.played(data.optLong("chunkIndex"))
+      "Playback" -> when (data.optString("playbackState")) {
+        "started" -> onAudible("local")
+        "chunkComplete" -> flow.played(data.optLong("chunkIndex"))
+      }
       "Closed" -> {
         session = ""
         flow.closed(data.optString("reason"))
@@ -325,7 +339,14 @@ internal class SpeechTracks(
  * holds transient audio focus for as long as one is open, which pauses the user's music and ends
  * the session as soon as Taku Live starts a video.
  */
-internal class SpeechFlow(private var bilingual: Boolean, private val engine: Engine) {
+internal class SpeechFlow(
+  private var bilingual: Boolean,
+  private val engine: Engine,
+  /** Between replies the Engine listens for the same session. It stops for each one, and begins again after it. */
+  private val shared: Boolean = false,
+) {
+  private val lingerMs = if (shared) SHARED_LINGER_MS else LINGER_MS
+
   interface Engine {
     fun connect()
     fun disconnect()
@@ -421,7 +442,7 @@ internal class SpeechFlow(private var bilingual: Boolean, private val engine: En
 
   fun probed(code: String?) {
     // Another reader or a call may hold the Engine for a moment: only report what is true when idle.
-    if (phase == Phase.READY) blocked = code
+    if (phase == Phase.READY) blocked = code.takeUnless { shared && it == "RESOURCE_BUSY" }
   }
 
   fun opened(speed: Double) {
@@ -432,7 +453,7 @@ internal class SpeechFlow(private var bilingual: Boolean, private val engine: En
 
   fun running() {
     if (phase != Phase.OPENING) return
-    enter(Phase.WAITING, LINGER_MS)
+    enter(Phase.WAITING, lingerMs)
     advance()
   }
 
@@ -507,7 +528,7 @@ internal class SpeechFlow(private var bilingual: Boolean, private val engine: En
     when (phase) {
       Phase.OFF -> connect()
       Phase.TAIL -> {
-        enter(Phase.WAITING, LINGER_MS)
+        enter(Phase.WAITING, lingerMs)
         speaking(false)
         advance()
       }
@@ -582,6 +603,8 @@ internal class SpeechFlow(private var bilingual: Boolean, private val engine: En
     const val TAIL_MS = 300L
     /** Follow-up replies within this time skip the model load; the user's music waits as long. */
     const val LINGER_MS = 1_500L
+    /** The user may answer at once, and is not heard before the session is closed. */
+    const val SHARED_LINGER_MS = 100L
     const val CONNECT_MS = 10_000L
     const val OPEN_MS = 20_000L
     const val CLOSE_MS = 5_000L
@@ -642,13 +665,7 @@ internal data class SpeechText(val text: String, val language: String) {
     private val gap = Regex("\\s+(?=[$ENDS$PAUSES])|(?<=\\s)\\s+")
     private val arrow = Regex("\\s*(?:->|=>|[←-⇿➔➜➡])\\uFE0F?\\s*")
     private val keycap = Regex("([0-9#*])\\uFE0F?\\u20E3")
-    private val date = Regex("(?<!\\d)(\\d{4})-(\\d{1,2})-(\\d{1,2})(?!\\d)")
-    private val time = Regex("(?<![\\d:])([01]?\\d|2[0-3])[:：]([0-5]\\d)(?![\\d:：])")
-    private val percent = Regex("(\\d+(?:\\.\\d+)?)\\s*[%％]")
     private val degrees = Regex("\\s*(?:°\\s*[Cc]?|℃)")
-    private val yuan = Regex("[¥￥]\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)")
-    private val dollars = Regex("\\$\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)")
-    private val slash = Regex("(?<=\\D)\\s*/\\s*(?=\\D)")
 
     fun of(raw: String): SpeechText? {
       var text = raw.take(4_000)
@@ -658,9 +675,10 @@ internal data class SpeechText(val text: String, val language: String) {
         .replace(rule, "")
         .replace(lineStart, "")
         .replace(keycap, "$1")
-      val chinese = text.any(::han)
+      // A number on its own is read in Chinese either way.
+      val chinese = text.any(::han) || text.none(Char::isLetter)
       text = text.replace(arrow, if (chinese) "，" else ", ")
-      text = if (chinese) chineseSymbols(text) else text.replace(degrees, " degrees")
+      text = if (chinese) SpokenChinese.of(text) else text.replace(degrees, " degrees")
       text = speakable(text.replace(emphasis, "").replace(markup, " ")).lines()
         .map { it.replace(gap, "").trim() }.filter { line -> line.any(Char::isLetterOrDigit) }
         // A line is a sentence of its own even without punctuation.
@@ -670,22 +688,6 @@ internal data class SpeechText(val text: String, val language: String) {
       val letters = text.filter(Char::isLetter)
       if (text.none(Char::isLetterOrDigit) || letters.count(::readable) * 2 < letters.length) return null
       return SpeechText(text, if (text.any(::han)) CHINESE else ENGLISH)
-    }
-
-    /** Kokoro's Chinese front end reads these as letters or drops them. */
-    private fun chineseSymbols(text: String) = text
-      .replace(date, "$1年$2月$3日")
-      .replace(time) { it.groupValues[1].trimStart('0').ifEmpty { "0" } + "点" + minutes(it.groupValues[2]) }
-      .replace(percent, "百分之$1")
-      .replace(degrees, "度")
-      .replace(yuan) { it.groupValues[1].replace(",", "") + "元" }
-      .replace(dollars) { it.groupValues[1].replace(",", "") + "美元" }
-      .replace(slash, "、")
-
-    private fun minutes(value: String) = when {
-      value == "00" -> ""
-      value[0] == '0' -> "零${value[1]}分"
-      else -> "${value}分"
     }
 
     private fun speakable(text: String) = buildString {

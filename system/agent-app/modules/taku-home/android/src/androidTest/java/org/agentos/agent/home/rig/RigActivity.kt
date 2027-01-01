@@ -136,6 +136,8 @@ internal class TouchPad(context: Context) : View(context) {
   data class Gesture(
     val fingers: Int, val downX: Float, val downY: Float, val upX: Float, val upY: Float, val millis: Long, val moves: Int,
     val spans: Pair<Float, Float>?,
+    /** Since boot. */
+    val downAt: Long,
   )
 
   val gestures = mutableListOf<Gesture>()
@@ -144,6 +146,10 @@ internal class TouchPad(context: Context) : View(context) {
   var doubleTaps = 0
     private set
   var longPresses = 0
+    private set
+  /** Where the gestures began that were cancelled, in screen pixels. */
+  val cancelled = mutableListOf<Float>()
+  var held = false
     private set
   var zoom = 1f
 
@@ -155,6 +161,7 @@ internal class TouchPad(context: Context) : View(context) {
   private var lastSpan = 0f
   private var downX = 0f
   private var downY = 0f
+  private var downAt = 0L
 
   private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
     override fun onDown(e: MotionEvent) = true
@@ -176,6 +183,7 @@ internal class TouchPad(context: Context) : View(context) {
       moves = 0
       downX = event.rawX
       downY = event.rawY
+      downAt = event.eventTime
     }
     fingers = maxOf(fingers, event.pointerCount)
     for (i in 0 until event.pointerCount) trail += Triple(event.getPointerId(i), event.getX(i), event.getY(i))
@@ -184,10 +192,13 @@ internal class TouchPad(context: Context) : View(context) {
       lastSpan = hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
       if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) firstSpan = lastSpan
     }
+    held = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
+    if (event.actionMasked == MotionEvent.ACTION_CANCEL) cancelled += downX
     if (event.actionMasked == MotionEvent.ACTION_UP) {
       gestures += Gesture(
-        fingers, downX, downY, event.rawX, event.rawY, event.eventTime - event.downTime, moves,
+        fingers, downX, downY, event.rawX, event.rawY, event.eventTime - downAt, moves,
         (firstSpan to lastSpan).takeIf { fingers >= 2 },
+        downAt,
       )
     }
     invalidate()

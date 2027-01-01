@@ -89,12 +89,13 @@ class TakuLiveOnlineSpeechTest {
     http.dispatcher.executorService.shutdownNow()
   }
 
-  private fun reply(url: String, open: () -> FishReply.Speaker? = { speaker }, firstMs: Long = 1_000, stallMs: Long = 1_500) =
+  private fun reply(url: String, open: () -> FishReply.Speaker? = { speaker }, firstMs: Long = 1_000, stallMs: Long = 1_500,
+    whole: Boolean = false, wholeMs: Long = 5_000) =
     FishReply(http.newCall(FishSpeech.request(url, "test-key-0000", "voice-id", "你好。")), main, object : FishReply.Sound {
       override fun open() = open()
       override fun ended(end: SpeechTracks.End) = ends.put(end)
       override fun silent() = silent.countDown()
-    }, firstMs, stallMs).also { it.start() }
+    }, whole, firstMs, stallMs, wholeMs).also { it.start() }
 
   private fun serve(answer: (Socket, OutputStream) -> Unit) = Server(answer).also { server = it }.url
 
@@ -147,6 +148,72 @@ class TakuLiveOnlineSpeechTest {
     assertArrayEquals(pcm(FishReply.LEAD_BYTES + 960), speaker.bytes())
     assertEquals(listOf("drain ${FishReply.LEAD_BYTES / 2 + 480}", "release"), listOf(speaker.log.take(), speaker.log.take()))
     assertTrue("the microphone has to come back", silent.await(5, TimeUnit.SECONDS))
+  }
+
+  @Test fun aWholeReplyIsNotHeardBeforeItsLastSampleHasArrived() {
+    val finish = CountDownLatch(1)
+    val url = serve { _, out ->
+      out.head()
+      for (block in 0 until 5) {
+        out.chunk(pcm(FishReply.LEAD_BYTES, block))
+        Thread.sleep(60)
+      }
+      check(finish.await(5, TimeUnit.SECONDS))
+      out.chunk(ByteArray(0))
+    }
+    var opened = 0
+    reply(url, { opened++; speaker }, whole = true)
+    assertNull("1.5 s of sound are there, but not all of it", speaker.writes.poll(800, TimeUnit.MILLISECONDS))
+    assertEquals("the microphone stays open and other sound goes on", 0, opened)
+    finish.countDown()
+    assertEquals(SpeechTracks.End.Played, end())
+    assertArrayEquals((0 until 5).map { pcm(FishReply.LEAD_BYTES, it) }.reduce(ByteArray::plus), speaker.bytes())
+    assertEquals(listOf("drain ${FishReply.LEAD_BYTES * 5 / 2}", "release"), listOf(speaker.log.take(), speaker.log.take()))
+    assertEquals(1, opened)
+    assertTrue("the microphone has to come back", silent.await(5, TimeUnit.SECONDS))
+  }
+
+  @Test fun stoppingAWholeReplyEndsTheDownloadAndPlaysNothing() {
+    val half = CountDownLatch(1)
+    val closed = CountDownLatch(1)
+    val url = serve { socket, out ->
+      out.head()
+      out.chunk(pcm(FishReply.LEAD_BYTES * 2))
+      half.countDown()
+      runCatching { socket.getInputStream().read() }
+      closed.countDown()
+    }
+    var opened = false
+    val reply = reply(url, { opened = true; speaker }, whole = true)
+    assertTrue(half.await(5, TimeUnit.SECONDS))
+    Thread.sleep(100)
+    reply.stop()
+    assertTrue("the request must be cancelled at once", closed.await(1, TimeUnit.SECONDS))
+    assertNull("a stopped reply is not read by the other voice", ends.poll(300, TimeUnit.MILLISECONDS))
+    assertFalse(opened)
+    assertTrue(speaker.bytes().isEmpty())
+  }
+
+  @Test fun aWholeReplyThatDoesNotCompleteIsLeftToTheOtherVoiceFromTheStart() {
+    fun hang(socket: Socket) { runCatching { socket.getInputStream().read() } }
+    val answers = listOf<Pair<(Socket, OutputStream) -> Unit, String>>(
+      { _: Socket, out: OutputStream -> out.head(); out.chunk(pcm(FishReply.RATE)) } to "STREAM_BROKEN",
+      { socket: Socket, out: OutputStream -> out.head(); out.chunk(pcm(FishReply.RATE)); hang(socket) } to "TIMEOUT",
+      { socket: Socket, out: OutputStream -> out.head(); hang(socket) } to "TIMEOUT",
+      // Always something, never the end.
+      { _: Socket, out: OutputStream -> out.head(); repeat(200) { out.chunk(pcm(960)); Thread.sleep(20) } } to "TIMEOUT",
+    )
+    for ((index, answer) in answers.withIndex()) {
+      val url = serve(answer.first)
+      val started = System.nanoTime()
+      reply(url, firstMs = 400, stallMs = 400, whole = true, wholeMs = 900)
+      val end = failed()
+      assertEquals("$index", answer.second, end.reason)
+      assertEquals("nothing was heard, so nothing is left out or read twice", 0L, end.playedMs)
+      assertTrue("it must not keep the user waiting", (System.nanoTime() - started) / 1_000_000 < 1_800)
+      server?.close()
+    }
+    assertTrue(speaker.bytes().isEmpty())
   }
 
   @Test fun aSampleSplitBetweenTwoPacketsStaysWhole() {

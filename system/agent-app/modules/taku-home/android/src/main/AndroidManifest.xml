@@ -21,6 +21,9 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+  <!-- Taku Live's model on the user's own computer. From targetSdk 37 the system drops packets to the local network
+       without this runtime permission, which looks like a timeout. The panel asks for it. -->
+  <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
   <queries>
     <intent><action android:name="android.speech.RecognitionService" /></intent>
     <package android:name="com.whatsapp" />
@@ -44,7 +47,7 @@
        widget content/clicks and assistant capture/transcripts. These exports are not
        signature-only boundaries. See docs/agent-open-access.md and the preinstalled skill. -->
   <application>
-    <!-- No launcher component or shell helper. Only the Android framework can bind;
+    <!-- No shell helper. Only the Android framework can bind;
          enabling the service is a user choice, independent of starting a session. -->
     <service android:name="org.agentos.agent.home.assistant.HaiProScreenService"
       android:enabled="@bool/haipro_screen_service_supported"
@@ -53,12 +56,25 @@
       <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
       <meta-data android:name="android.accessibilityservice" android:resource="@xml/haipro_screen_service" />
     </service>
-    <activity android:name="io.github.colonelpanic8.freefall.TakuLivePanelActivity"
+    <activity android:name="org.agentos.agent.live.TakuLivePanelActivity"
       android:exported="false" android:excludeFromRecents="true"
       android:launchMode="singleTask" android:taskAffinity="org.agentos.agent.takulive"
       android:windowSoftInputMode="adjustResize" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
-    <service android:name="io.github.colonelpanic8.freefall.service.FreefallService"
-      android:exported="false" android:foregroundServiceType="specialUse|shortService|microphone">
+    <!-- The icon on the desktop (LauncherPresentation.ownListed). It opens the panel, which starts nothing by itself. -->
+    <activity-alias android:name="org.agentos.agent.live.TakuLiveIcon"
+      android:targetActivity="org.agentos.agent.live.TakuLivePanelActivity" android:exported="true"
+      android:label="Taku Live" android:icon="@drawable/taku_live_icon" android:roundIcon="@drawable/taku_live_icon">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity-alias>
+    <!-- Asks Android's own question before a session is filmed. Its task is its own, so that the panel stays where it is. -->
+    <activity android:name="org.agentos.agent.live.recording.FilmConsentActivity" android:exported="false"
+      android:excludeFromRecents="true" android:taskAffinity="org.agentos.agent.takulive.film"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    <service android:name="org.agentos.agent.live.service.LiveService"
+      android:exported="false" android:foregroundServiceType="specialUse|shortService|microphone|mediaProjection">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
         android:value="User-started live screen assistance with a visible end-session control." />
     </service>
@@ -75,6 +91,9 @@
     <service android:name="org.agentos.agent.home.vision.ScreenVisionService"
       android:exported="false" android:foregroundServiceType="mediaProjection" />
     <service android:name="org.agentos.agent.home.island.IslandPublisherService"
+      android:exported="true" android:permission="org.agentos.permission.BIND_ISLAND_CONTENT" />
+    <!-- Draws the card of a task handed over in Taku Live. Only SystemUI may bind. -->
+    <service android:name="org.agentos.agent.home.island.TakuLiveTaskCardService"
       android:exported="true" android:permission="org.agentos.permission.BIND_ISLAND_CONTENT" />
     <receiver android:name="org.agentos.agent.home.island.IslandActionReceiver" android:exported="false" />
     <service android:name="org.agentos.agent.home.assistant.SystemAssistantService"

@@ -1,7 +1,7 @@
 package org.agentos.agent.home.rig
 
-import io.github.colonelpanic8.freefall.control.ScreenPoint
 import org.agentos.agent.home.rig.RigActivity.Page
+import org.agentos.agent.live.control.ScreenPoint
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue

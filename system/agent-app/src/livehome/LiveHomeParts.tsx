@@ -92,14 +92,17 @@ const AppCell = React.memo(function AppCell({app, glyph, plate, width, onLaunch,
 /**
  * The desktop page: every slot in rows of four from 1 dp above the page's top inset, scrolling as one
  * page under Home's status-bar blur and AI entry strip. It draws nothing else, above, below or over
- * the icons; the wallpaper behind is Home's. A long press between icons asks for the page's own menu.
+ * the icons, but a `header` it is given (a card the owner asked for), which scrolls with them; the
+ * wallpaper behind is Home's. A long press between icons asks for the page's own menu.
  */
-export function DesktopGrid({slots, glyphs, width, height, top, bottom, onLaunch, onAppMenu, onOpenFolder, onFolderMenu, onPageMenu, onDrawn}: IconEvents & {
+export function DesktopGrid({slots, glyphs, width, height, top, bottom, header, onLaunch, onAppMenu, onOpenFolder, onFolderMenu, onPageMenu, onDrawn}: IconEvents & {
   slots: readonly Slot[];
   /** Packages drawn as glyphs. */
   glyphs: ReadonlyMap<string, string>;
   /** The page's size, and where its first row starts and its last row can scroll clear to, dp. */
   width: number; height: number; top: number; bottom: number;
+  /** Drawn above the first row, one grid gap from it. */
+  header?: React.ReactNode;
   onOpenFolder: (id: string) => void;
   onFolderMenu: (id: string, at: PressedIcon) => void;
   /** A long press on empty space, at this point of the page. */
@@ -126,6 +129,7 @@ export function DesktopGrid({slots, glyphs, width, height, top, bottom, onLaunch
     {/* Not one accessibility node: the icons inside stay reachable one by one. */}
     <Pressable accessible={false} delayLongPress={LONG_PRESS_MS} onLongPress={event => onPageMenu({x: event.nativeEvent.pageX, y: event.nativeEvent.pageY})}
       style={[styles.page, {paddingTop: top, paddingBottom: bottom, paddingHorizontal: metrics.side, rowGap: metrics.gap}]}>
+      {header}
       {rows.map((row, at) => <View key={at} style={[styles.row, {columnGap: metrics.gap}]}>
         {row.map(slot => slot.kind === 'app'
           ? <AppCell key={slot.key} app={slot.app} glyph={glyphs.has(slot.app.packageName)} plate={metrics.plate} width={metrics.cell}

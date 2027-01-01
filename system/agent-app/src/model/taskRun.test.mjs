@@ -257,3 +257,30 @@ test('the run feed: a finished run whose first read fails is read again a few ti
   assert.equal(timers.length, 0, 'a finished run is not polled once read');
   stop();
 });
+
+test('a long finished run is read to its end, page after page', async () => {
+  const pages = [];
+  const fake = {...noOther, delegates: async (operation, args) => {
+    assert.equal(operation, 'events');
+    pages.push(args.afterSeq);
+    const from = args.afterSeq + 1, to = Math.min(from + args.limit - 1, 450);
+    return {events: Array.from({length: to - from + 1}, (_, i) => ev(from + i, 'tool_call', {name: 'Bash', input: {command: `echo ${from + i}`}})),
+      nextSeq: to, lastSeq: 450, card: {taskId: 'dg_00000006abcdef', nodeId: 'mac', provider: 'codex', title: 'Count', status: 'completed', startedAtMs: 1}};
+  }};
+  const timers = [];
+  const feed = new TaskRunFeed(runningTask('dg_00000006abcdef'), fake, {t: taskTraceTextFor('en'), translate: key => key},
+    {schedule: run => { timers.push(run); return timers.length; }, cancel() {}});
+  const stop = feed.start();
+  await tick(); await tick();
+  assert.deepEqual(pages, [0, 200, 400]);
+  assert.equal(feed.snapshot().view.blocks.length, 450);
+  assert.equal(timers.length, 0, 'nothing is left to read');
+  stop();
+});
+
+test('a step keeps its whole command and its output apart', () => {
+  const command = `printf '%s' ${'x'.repeat(500)}`;
+  const [block] = blocksFromEvents([ev(1, 'tool_call', {name: 'Bash', input: {command}}), ev(2, 'tool_result', {output: 'one\ntwo'})]).blocks;
+  assert.equal(block.subject, command);
+  assert.equal(block.output, 'one\ntwo');
+});
