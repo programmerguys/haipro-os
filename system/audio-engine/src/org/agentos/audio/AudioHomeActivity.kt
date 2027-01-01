@@ -35,6 +35,15 @@ class AudioHomeActivity : Activity() {
     private lateinit var geminiState: TextView
     private lateinit var saveGeminiKey: TextView
     private lateinit var removeGeminiKey: TextView
+    private lateinit var liveModel: TextView
+    private lateinit var liveVoice: TextView
+    private lateinit var liveProactive: Switch
+    private lateinit var liveClearSpeech: Switch
+    private lateinit var fishState: TextView
+    private lateinit var saveFishKey: TextView
+    private lateinit var removeFishKey: TextView
+    private lateinit var fishVoice: TextView
+    private lateinit var fishModel: TextView
     private lateinit var refresh: TextView
     private lateinit var ui: AudioUi
 
@@ -90,6 +99,27 @@ class AudioHomeActivity : Activity() {
         ui.add(live, geminiState, 14)
         saveGeminiKey = ui.action(live, ui.s("audio_home_add_gemini_key"), "audio_save_gemini_key", primary = true) { editKey(AudioLiveProvider.GEMINI) }
         removeGeminiKey = ui.action(live, ui.s("audio_home_remove_gemini_key"), "audio_remove_gemini_key") { confirmRemoveKey(AudioLiveProvider.GEMINI) }
+        ui.rule(live)
+        liveModel = ui.action(live, ui.s("audio_home_live_model"), "audio_live_model") { selectLiveModel() }
+        liveVoice = ui.action(live, ui.s("audio_home_live_voice"), "audio_live_voice") { selectLiveVoice() }
+        liveProactive = ui.toggle(live, ui.s("audio_home_live_proactive"), ui.s("audio_home_live_proactive_summary"), "audio_live_proactive") { enabled ->
+            if (!rendering) request(AudioSettingsCommand.ConfigureLive(proactive = enabled))
+        }
+        ui.rule(live)
+        liveClearSpeech = ui.toggle(live, ui.s("audio_home_live_clear_speech"), ui.s("audio_home_live_clear_speech_summary"), "audio_live_clear_speech") { enabled ->
+            if (!rendering) request(AudioSettingsCommand.ConfigureLive(clearSpeech = enabled))
+        }
+
+        ui.section(root, ui.s("audio_home_fish_section"))
+        val fish = ui.card(root)
+        fishState = ui.text("", 13, AudioUi.INK).apply { id = ui.id("audio_fish_state") }
+        ui.add(fish, fishState, bottom = 14)
+        saveFishKey = ui.action(fish, ui.s("audio_home_add_fish_key"), "audio_save_fish_key", primary = true) { editFishKey() }
+        removeFishKey = ui.action(fish, ui.s("audio_home_remove_fish_key"), "audio_remove_fish_key") { confirmRemoveFishKey() }
+        ui.rule(fish)
+        fishVoice = ui.action(fish, ui.s("audio_home_fish_voice"), "audio_fish_voice") { selectFishVoice() }
+        fishModel = ui.text("", 12).apply { id = ui.id("audio_fish_model") }
+        ui.add(fish, fishModel, 4)
 
         ui.section(root, ui.s("audio_home_features_section"))
         val features = ui.card(root)
@@ -217,6 +247,28 @@ class AudioHomeActivity : Activity() {
         saveGeminiKey.text = ui.s(if (geminiHasKey) "audio_home_replace_gemini_key" else "audio_home_add_gemini_key")
         saveGeminiKey.isEnabled = editable
         removeGeminiKey.isEnabled = editable && geminiHasKey
+        liveModel.text = gemini?.let { ui.s("audio_home_live_model_value", it.model) } ?: ui.s("audio_home_live_model")
+        liveModel.isEnabled = editable
+        liveVoice.text = gemini?.let { ui.s("audio_home_live_voice_value", it.voice.ifEmpty { ui.s("audio_home_live_voice_default") }) } ?: ui.s("audio_home_live_voice")
+        liveVoice.isEnabled = editable
+        liveProactive.isChecked = gemini?.proactive ?: true
+        liveProactive.isEnabled = editable
+        liveClearSpeech.isChecked = gemini?.clearSpeech ?: true
+        liveClearSpeech.isEnabled = editable
+        val fish = current?.fish
+        val fishHasKey = fish?.configured == true || fish?.error == AudioFishError.KEY_UNREADABLE
+        fishState.text = when {
+            fish == null -> ui.s("audio_home_fish_key_pending")
+            fish.configured -> ui.s("audio_home_fish_key_saved", fish.masked ?: ui.s("audio_home_key_hidden"))
+            fish.error == AudioFishError.KEY_UNREADABLE -> ui.s("audio_home_key_unreadable")
+            else -> ui.s("audio_home_fish_key_missing")
+        }
+        saveFishKey.text = ui.s(if (fishHasKey) "audio_home_replace_fish_key" else "audio_home_add_fish_key")
+        saveFishKey.isEnabled = editable
+        removeFishKey.isEnabled = editable && fishHasKey
+        fishVoice.text = fish?.let { ui.s("audio_home_fish_voice_value", it.voiceLabel) } ?: ui.s("audio_home_fish_voice")
+        fishVoice.isEnabled = editable
+        fishModel.text = ui.s("audio_home_fish_model_value", fish?.model ?: FishTtsProtocol.MODEL_DEFAULT)
         rendering = false
     }
 
@@ -259,6 +311,68 @@ class AudioHomeActivity : Activity() {
             .setSingleChoiceItems(providers.map(::providerName).toTypedArray(), providers.indexOf(selected)) { dialog, index ->
                 dialog.dismiss()
                 if (providers[index] != selected) request(AudioSettingsCommand.SelectLiveProvider(providers[index]))
+            }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
+    }
+
+    private fun selectLiveModel() {
+        val gemini = snapshot?.live?.gemini ?: return
+        if (busy) return
+        val options = gemini.models
+        val currentIdx = options.indexOf(gemini.model).coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_live_model"))
+            .setSingleChoiceItems(options.toTypedArray(), currentIdx) { dialog, index ->
+                dialog.dismiss()
+                if (options[index] != gemini.model) request(AudioSettingsCommand.ConfigureLive(model = options[index]))
+            }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
+    }
+
+    private fun selectLiveVoice() {
+        val gemini = snapshot?.live?.gemini ?: return
+        if (busy) return
+        val options = gemini.voices + ""
+        val labels = (gemini.voices + ui.s("audio_home_live_voice_default")).toTypedArray()
+        val currentIdx = options.indexOf(gemini.voice).coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_live_voice"))
+            .setSingleChoiceItems(labels, currentIdx) { dialog, index ->
+                dialog.dismiss()
+                if (options[index] != gemini.voice) request(AudioSettingsCommand.ConfigureLive(voice = options[index]))
+            }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
+    }
+
+    private fun editFishKey() {
+        if (busy || snapshot == null || keyDialog != null) return
+        val hint = ui.s("audio_home_fish_key_hint")
+        keyDialog = ui.keyDialog(
+            title = saveFishKey.text.toString(),
+            privacy = ui.s("audio_home_key_privacy"),
+            hint = hint,
+            required = hint,
+            cancel = ui.s("audio_home_cancel"),
+            save = ui.s("audio_home_save"),
+            inputId = "audio_fish_key_input",
+            onDismiss = { keyDialog = null },
+        ) { value -> request(AudioSettingsCommand.SaveFishKey(value)) }
+    }
+
+    private fun confirmRemoveFishKey() {
+        if (busy || snapshot == null) return
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_remove_fish_key_title"))
+            .setMessage(ui.s("audio_home_remove_fish_key_summary"))
+            .setNegativeButton(ui.s("audio_home_cancel"), null).setPositiveButton(ui.s("audio_home_remove")) { _, _ ->
+                request(AudioSettingsCommand.RemoveFishKey)
+            }.show()
+    }
+
+    private fun selectFishVoice() {
+        val fish = snapshot?.fish ?: return
+        if (busy) return
+        val options = fish.voices
+        val labels = options.map { it.label }.toTypedArray()
+        val currentIdx = options.indexOfFirst { it.id == fish.voiceId }.coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle(ui.s("audio_home_fish_voice"))
+            .setSingleChoiceItems(labels, currentIdx) { dialog, index ->
+                dialog.dismiss()
+                if (options[index].id != fish.voiceId) request(AudioSettingsCommand.ConfigureFish(voiceId = options[index].id))
             }.setNegativeButton(ui.s("audio_home_cancel"), null).show()
     }
 

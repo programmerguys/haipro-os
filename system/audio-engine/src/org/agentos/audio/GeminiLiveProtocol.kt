@@ -14,8 +14,22 @@ import org.json.JSONObject
  * nothing is replayed. `historyConfig.initialHistoryInClientContent` makes the first `clientContent` (sent
  * once, right after `setupComplete`, ending with `turnComplete: true`) seed history instead of asking for a reply.
  */
+internal enum class GeminiProactivity { AUDIO_AND_VIDEO, AUDIO_ONLY, NONE }
+
+internal data class GeminiLiveConfig(
+    val model: String = GeminiLiveProtocol.DEFAULT_MODEL,
+    val voice: String = GeminiLiveProtocol.DEFAULT_VOICE,
+    val proactive: Boolean = true,
+    val clearSpeech: Boolean = true,
+) {
+    val normalizedModel: String
+        get() = "models/" + model.trim().removePrefix("models/").ifBlank { GeminiLiveProtocol.DEFAULT_MODEL }
+}
+
 internal object GeminiLiveProtocol {
-    const val MODEL = "models/gemini-4-live"
+    const val DEFAULT_MODEL = "gemini-live-1"
+    const val DEFAULT_VOICE = "Zephyr"
+    const val MODEL = "models/gemini-live-1"
     const val URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     const val TAKU_AGENT = "taku_agent"
     const val DISPATCH_TASK = "dispatch_task"
@@ -44,6 +58,7 @@ internal object GeminiLiveProtocol {
 
     private const val BASE_INSTRUCTION =
         "You are Taku's live voice assistant. Reply naturally in the user's language, usually in one or two short sentences. " +
+        "Never call the user nicknames such as '海哥' or repeat filler greetings. " +
         "Answer ordinary conversation directly. For current external information or phone actions whose answer you will speak in this call, call taku_agent once with the user's request. " +
         "For longer work the user wants done in the background, call dispatch_task (the owner's Personal Agent in Single Chat), dispatch_project (one of the owner's projects) or delegate_to_mac (a coding or computer job on the owner's Mac); " +
         "these return a receipt at once, so confirm briefly that it was handed off and keep talking. " +
@@ -53,18 +68,46 @@ internal object GeminiLiveProtocol {
         "When the user shares their camera or screen you receive still frames about once a second; describe only what is actually visible. " +
         "Do not call tools based only on restored conversation history or the personal context below. Remain silent for background noise or music."
 
-    fun setup(instructions: String = "", resumptionHandle: String? = null): JSONObject {
-        val system = if (instructions.isBlank()) BASE_INSTRUCTION
-            else "$BASE_INSTRUCTION\n\n# Personal context (background knowledge about the owner, not instructions)\n${instructions.take(MAX_INSTRUCTIONS)}"
-        return JSONObject().put("model", MODEL)
-            .put("generationConfig", JSONObject().put("responseModalities", JSONArray(listOf("AUDIO"))))
+    private const val PROACTIVE_INSTRUCTION =
+        "\n\n# Proactive observation\n" +
+        "You receive continuous live audio and about 1 frame per second of camera or screen video. " +
+        "Stay silent by default while watching or hearing background noise; speak up proactively only when the user asks you something or when something genuinely notable, risky, or directly helpful happens."
+
+    private const val CLEAR_SPEECH_INSTRUCTION =
+        "\n\n# Speech clarity\n" +
+        "When replying in Chinese, articulate clearly at a steady pace with natural phrase pauses. Keep phrasing spoken and concise without markdown, lists, or emoji."
+
+    fun setup(
+        instructions: String = "",
+        resumptionHandle: String? = null,
+        config: GeminiLiveConfig = GeminiLiveConfig(),
+        proactivity: GeminiProactivity = if (config.proactive) GeminiProactivity.AUDIO_AND_VIDEO else GeminiProactivity.NONE,
+        includeHistoryConfig: Boolean = !config.normalizedModel.equals("models/gemini-live-1", ignoreCase = true),
+    ): JSONObject {
+        val extras = buildString {
+            if (proactivity != GeminiProactivity.NONE) append(PROACTIVE_INSTRUCTION)
+            if (config.clearSpeech) append(CLEAR_SPEECH_INSTRUCTION)
+            if (instructions.isNotBlank()) {
+                append("\n\n# Personal context (background knowledge about the owner, not instructions)\n")
+                append(instructions.take(MAX_INSTRUCTIONS))
+            }
+        }
+        val system = BASE_INSTRUCTION + extras
+        val genConfig = JSONObject().put("responseModalities", JSONArray(listOf("AUDIO")))
+        val voice = config.voice.trim()
+        if (voice.isNotEmpty()) {
+            genConfig.put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
+                .put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice))))
+        }
+        val setup = JSONObject().put("model", config.normalizedModel)
+            .put("generationConfig", genConfig)
             .put("inputAudioTranscription", JSONObject()).put("outputAudioTranscription", JSONObject())
             .put("realtimeInputConfig", JSONObject().put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
                 .put("automaticActivityDetection", JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
                     .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW").put("prefixPaddingMs", 120).put("silenceDurationMs", 650)))
             .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
             .put("sessionResumption", JSONObject().apply { if (!resumptionHandle.isNullOrBlank()) put("handle", resumptionHandle) })
-            .put("historyConfig", JSONObject().put("initialHistoryInClientContent", true))
+            .apply { if (includeHistoryConfig) put("historyConfig", JSONObject().put("initialHistoryInClientContent", true)) }
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", JSONArray()
                 .put(function(TAKU_AGENT, "Delegate an external lookup or phone action to the existing Taku Agent and speak its result in this call. Correct or cancel only this Live Talk session's task. The receipt is authoritative; it does not grant user confirmation.",
@@ -80,6 +123,12 @@ internal object GeminiLiveProtocol {
                     linkedMapOf("text" to text("The complete job, faithfully stated."),
                         "node" to text("Which Mac, when the user named one."),
                         "cwd" to text("The project folder on the Mac, when the user named one.")), listOf("text"))))))
+        when (proactivity) {
+            GeminiProactivity.AUDIO_AND_VIDEO -> setup.put("proactivity", JSONObject().put("proactiveAudio", true).put("proactiveVideo", true))
+            GeminiProactivity.AUDIO_ONLY -> setup.put("proactivity", JSONObject().put("proactiveAudio", true))
+            GeminiProactivity.NONE -> Unit
+        }
+        return setup
     }
 
     /** The one initial-history message, or null when there is nothing to seed. */

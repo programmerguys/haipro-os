@@ -22,7 +22,30 @@ internal enum class AudioLiveProvider(val profileId: String) {
     GEMINI(AudioProfiles.LIVE_GEMINI)
 }
 internal enum class AudioGeminiError { KEY_UNREADABLE }
-internal data class AudioGeminiSettings(val configured: Boolean, val masked: String?, val error: AudioGeminiError?)
+internal enum class AudioFishError { KEY_UNREADABLE }
+internal data class AudioFishVoice(val code: String, val label: String, val id: String)
+internal data class AudioFishSettings(
+    val configured: Boolean,
+    val masked: String?,
+    val error: AudioFishError?,
+    val model: String = FishTtsProtocol.MODEL_DEFAULT,
+    val voiceId: String = FishTtsProtocol.VOICE_NEIGHBOUR_ID,
+    val voiceLabel: String = FishTtsProtocol.VOICE_NEIGHBOUR_LABEL,
+    val voices: List<AudioFishVoice> = FishTtsProtocol.VOICES.map { AudioFishVoice(it.code, it.label, it.id) },
+)
+internal data class AudioGeminiSettings(
+    val configured: Boolean,
+    val masked: String?,
+    val error: AudioGeminiError?,
+    val model: String = "gemini-live-1",
+    val voice: String = "Zephyr",
+    val proactive: Boolean = true,
+    val clearSpeech: Boolean = true,
+    val models: List<String> = DEFAULT_GEMINI_MODELS,
+    val voices: List<String> = DEFAULT_GEMINI_VOICES,
+)
+internal val DEFAULT_GEMINI_MODELS = listOf("gemini-live-1", "gemini-4-live", "gemini-3.8-live", "gemini-3.8-live-extended-thinking")
+internal val DEFAULT_GEMINI_VOICES = listOf("Zephyr", "Kore", "Puck", "Aoede", "Leda", "Sulafat", "Charon", "Fenrir", "Orus", "Achernar")
 internal data class AudioLiveSettings(val provider: AudioLiveProvider, val configured: Boolean, val gemini: AudioGeminiSettings)
 internal data class AudioSettingsSnapshot(
     val enabled: Boolean,
@@ -32,7 +55,8 @@ internal data class AudioSettingsSnapshot(
     val reading: Map<String, AudioReadingSettings>,
     val fal: AudioFalSettings,
     val live: AudioLiveSettings,
-    val dictation: DictationSettingsView
+    val dictation: DictationSettingsView,
+    val fish: AudioFishSettings = AudioFishSettings(false, null, null),
 ) {
     fun toJson(): JSONObject {
         val profiles = JSONObject()
@@ -40,6 +64,8 @@ internal data class AudioSettingsSnapshot(
             .put("voiceId", settings.voiceId).put("speed", settings.speed))
         val models = JSONArray()
         for (model in fal.models) models.put(JSONObject().put("id", model.id).put("name", model.name))
+        val fishVoices = JSONArray()
+        for (v in fish.voices) fishVoices.put(JSONObject().put("code", v.code).put("label", v.label).put("id", v.id))
         return JSONObject().put("enabled", enabled).put("audioEnabled", audioEnabled)
             .put("systemRevision", systemRevision).put("audioRevision", audioRevision).put("reading", profiles)
             .put("dictation", JSONObject().put(DICTATION_SCOPE, dictation.toJson()))
@@ -48,7 +74,14 @@ internal data class AudioSettingsSnapshot(
                 .put("error", fal.error?.name ?: JSONObject.NULL))
             .put("live", JSONObject().put("configured", live.configured).put("profileId", live.provider.profileId)
                 .put("gemini", JSONObject().put("configured", live.gemini.configured)
-                    .put("masked", live.gemini.masked ?: JSONObject.NULL).put("error", live.gemini.error?.name ?: JSONObject.NULL)))
+                    .put("masked", live.gemini.masked ?: JSONObject.NULL).put("error", live.gemini.error?.name ?: JSONObject.NULL)
+                    .put("model", live.gemini.model).put("voice", live.gemini.voice)
+                    .put("proactive", live.gemini.proactive).put("clearSpeech", live.gemini.clearSpeech)
+                    .put("models", JSONArray(live.gemini.models)).put("voices", JSONArray(live.gemini.voices))))
+            .put("fish", JSONObject().put("configured", fish.configured)
+                .put("masked", fish.masked ?: JSONObject.NULL).put("error", fish.error?.name ?: JSONObject.NULL)
+                .put("model", fish.model).put("voiceId", fish.voiceId).put("voiceLabel", fish.voiceLabel)
+                .put("voices", fishVoices))
     }
 }
 
@@ -69,7 +102,20 @@ internal sealed class AudioSettingsCommand {
         override fun toString() = "SaveLiveKey([redacted])"
     }
     object RemoveLiveKey : AudioSettingsCommand() { override val isCredential get() = true }
+    class SaveFishKey(private val key: String) : AudioSettingsCommand() {
+        override val isCredential get() = true
+        internal fun addKey(request: JSONObject) { request.put("key", key) }
+        override fun toString() = "SaveFishKey([redacted])"
+    }
+    object RemoveFishKey : AudioSettingsCommand() { override val isCredential get() = true }
+    data class ConfigureFish(val model: String? = null, val voiceId: String? = null) : AudioSettingsCommand()
     data class SelectLiveProvider(val provider: AudioLiveProvider) : AudioSettingsCommand()
+    data class ConfigureLive(
+        val model: String? = null,
+        val voice: String? = null,
+        val proactive: Boolean? = null,
+        val clearSpeech: Boolean? = null,
+    ) : AudioSettingsCommand()
     data class SetAudioEnabled(val enabled: Boolean) : AudioSettingsCommand()
     data class ConfigureReading(val language: String, val voiceId: String, val speed: Double) : AudioSettingsCommand()
     data class ResetReading(val language: String) : AudioSettingsCommand()
@@ -92,9 +138,31 @@ internal object AudioSettings {
             val request = tokens.nextValue() as? JSONObject ?: invalid()
             if (tokens.nextClean() != '\u0000') invalid()
             val action = string(request, "action")
+            if (action == "configureLive") {
+                val allowed = setOf("action", "model", "voice", "proactive", "clearSpeech")
+                val keys = request.keys().asSequence().toSet()
+                if (!keys.all { it in allowed } || keys.size < 2) invalid()
+                val model = if (request.has("model")) string(request, "model").trim().removePrefix("models/") else null
+                val voice = if (request.has("voice")) string(request, "voice").trim() else null
+                val proactive = if (request.has("proactive")) request.opt("proactive") as? Boolean ?: invalid() else null
+                val clearSpeech = if (request.has("clearSpeech")) request.opt("clearSpeech") as? Boolean ?: invalid() else null
+                if (model != null && !MODEL_PATTERN.matches(model)) invalid()
+                if (voice != null && voice.isNotEmpty() && !VOICE_PATTERN.matches(voice)) invalid()
+                return AudioSettingsCommand.ConfigureLive(model, voice, proactive, clearSpeech)
+            }
+            if (action == "configureFish") {
+                val allowed = setOf("action", "model", "voiceId")
+                val keys = request.keys().asSequence().toSet()
+                if (!keys.all { it in allowed } || keys.size < 2) invalid()
+                val model = if (request.has("model")) string(request, "model").trim() else null
+                val voiceId = if (request.has("voiceId")) string(request, "voiceId").trim() else null
+                if (model != null && !MODEL_PATTERN.matches(model)) invalid()
+                if (voiceId != null && voiceId.isNotEmpty() && !FISH_VOICE_PATTERN.matches(voiceId)) invalid()
+                return AudioSettingsCommand.ConfigureFish(model, voiceId)
+            }
             val fields = when (action) {
-                "read", "removeFalKey", "removeLiveKey" -> setOf("action")
-                "saveFalKey", "saveLiveKey" -> setOf("action", "key")
+                "read", "removeFalKey", "removeLiveKey", "removeFishKey" -> setOf("action")
+                "saveFalKey", "saveLiveKey", "saveFishKey" -> setOf("action", "key")
                 "selectFalModel" -> setOf("action", "model")
                 "selectLiveProvider" -> setOf("action", "profileId")
                 "setAudioEnabled" -> setOf("action", "enabled")
@@ -112,6 +180,8 @@ internal object AudioSettings {
                 "selectFalModel" -> AudioSettingsCommand.SelectFalModel(string(request, "model"))
                 "saveLiveKey" -> AudioSettingsCommand.SaveLiveKey(string(request, "key"))
                 "removeLiveKey" -> AudioSettingsCommand.RemoveLiveKey
+                "saveFishKey" -> AudioSettingsCommand.SaveFishKey(string(request, "key"))
+                "removeFishKey" -> AudioSettingsCommand.RemoveFishKey
                 "selectLiveProvider" -> AudioSettingsCommand.SelectLiveProvider(liveProvider(string(request, "profileId")) ?: invalid())
                 "setAudioEnabled" -> AudioSettingsCommand.SetAudioEnabled(request.opt("enabled") as? Boolean ?: invalid())
                 "configureReading" -> {
@@ -166,7 +236,21 @@ internal object AudioSettings {
             is AudioSettingsCommand.SelectFalModel -> put("action", "selectFalModel").put("model", command.model)
             is AudioSettingsCommand.SaveLiveKey -> { put("action", "saveLiveKey"); command.addKey(this) }
             AudioSettingsCommand.RemoveLiveKey -> put("action", "removeLiveKey")
+            is AudioSettingsCommand.SaveFishKey -> { put("action", "saveFishKey"); command.addKey(this) }
+            AudioSettingsCommand.RemoveFishKey -> put("action", "removeFishKey")
+            is AudioSettingsCommand.ConfigureFish -> {
+                put("action", "configureFish")
+                command.model?.let { put("model", it) }
+                command.voiceId?.let { put("voiceId", it) }
+            }
             is AudioSettingsCommand.SelectLiveProvider -> put("action", "selectLiveProvider").put("profileId", command.provider.profileId)
+            is AudioSettingsCommand.ConfigureLive -> {
+                put("action", "configureLive")
+                command.model?.let { put("model", it) }
+                command.voice?.let { put("voice", it) }
+                command.proactive?.let { put("proactive", it) }
+                command.clearSpeech?.let { put("clearSpeech", it) }
+            }
             is AudioSettingsCommand.SetAudioEnabled -> put("action", "setAudioEnabled").put("enabled", command.enabled)
             is AudioSettingsCommand.ConfigureReading -> put("action", "configureReading").put("language", command.language)
                 .put("voiceId", command.voiceId).put("speed", command.speed)
@@ -209,12 +293,48 @@ internal object AudioSettings {
         val gemini = live.getJSONObject("gemini")
         val geminiMasked = if (gemini.isNull("masked")) null else text(gemini, "masked")
         val geminiError = if (gemini.isNull("error")) null else AudioGeminiError.valueOf(text(gemini, "error"))
+        val geminiModel = (gemini.opt("model") as? String)?.trim()?.removePrefix("models/")?.takeIf { MODEL_PATTERN.matches(it) } ?: "gemini-live-1"
+        val geminiVoice = (gemini.opt("voice") as? String)?.trim()?.takeIf { it.isEmpty() || VOICE_PATTERN.matches(it) } ?: "Zephyr"
+        val geminiProactive = gemini.opt("proactive") as? Boolean ?: true
+        val geminiClearSpeech = gemini.opt("clearSpeech") as? Boolean ?: true
+        val geminiModels = gemini.optJSONArray("models")?.let { arr ->
+            List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }.ifEmpty { DEFAULT_GEMINI_MODELS }
+        } ?: DEFAULT_GEMINI_MODELS
+        val geminiVoices = gemini.optJSONArray("voices")?.let { arr ->
+            List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }.ifEmpty { DEFAULT_GEMINI_VOICES }
+        } ?: DEFAULT_GEMINI_VOICES
+        val fish = value.optJSONObject("fish")
+        val fishSettings = if (fish == null) {
+            AudioFishSettings(false, null, null)
+        } else {
+            val fMasked = if (fish.isNull("masked")) null else text(fish, "masked")
+            val fError = if (fish.isNull("error")) null else AudioFishError.valueOf(text(fish, "error"))
+            val fModel = (fish.opt("model") as? String)?.trim()?.takeIf { MODEL_PATTERN.matches(it) } ?: FishTtsProtocol.MODEL_DEFAULT
+            val fVoiceId = (fish.opt("voiceId") as? String)?.trim()?.takeIf { FISH_VOICE_PATTERN.matches(it) } ?: FishTtsProtocol.VOICE_NEIGHBOUR_ID
+            val fVoiceLabel = (fish.opt("voiceLabel") as? String)?.trim()?.ifBlank { FishTtsProtocol.voiceLabel(fVoiceId) } ?: FishTtsProtocol.voiceLabel(fVoiceId)
+            val fVoices = fish.optJSONArray("voices")?.let { arr ->
+                List(arr.length()) { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@List null
+                    AudioFishVoice(o.optString("code"), o.optString("label"), o.optString("id"))
+                }.filterNotNull().ifEmpty { FishTtsProtocol.VOICES.map { AudioFishVoice(it.code, it.label, it.id) } }
+            } ?: FishTtsProtocol.VOICES.map { AudioFishVoice(it.code, it.label, it.id) }
+            AudioFishSettings(boolean(fish, "configured"), fMasked, fError, fModel, fVoiceId, fVoiceLabel, Collections.unmodifiableList(fVoices))
+        }
         return AudioSettingsSnapshot(boolean(value, "enabled"), boolean(value, "audioEnabled"),
             revision("systemRevision"), revision("audioRevision"), Collections.unmodifiableMap(reading),
             AudioFalSettings(boolean(fal, "configured"), masked, text(fal, "model"), Collections.unmodifiableList(models), falError),
-            AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(boolean(gemini, "configured"), geminiMasked, geminiError)),
-            DictationResolver(context).inspect(value))
+            AudioLiveSettings(provider, boolean(live, "configured"), AudioGeminiSettings(
+                boolean(gemini, "configured"), geminiMasked, geminiError,
+                geminiModel, geminiVoice, geminiProactive, geminiClearSpeech,
+                Collections.unmodifiableList(geminiModels), Collections.unmodifiableList(geminiVoices),
+            )),
+            DictationResolver(context).inspect(value),
+            fishSettings)
     }
+
+    private val MODEL_PATTERN = Regex("^[A-Za-z0-9._-]{1,64}$")
+    private val VOICE_PATTERN = Regex("^[A-Za-z]{2,32}$")
+    private val FISH_VOICE_PATTERN = Regex("^[A-Za-z0-9_-]{4,64}$")
 
     private fun liveProvider(profileId: String): AudioLiveProvider? = AudioLiveProvider.entries.firstOrNull { it.profileId == profileId }
 

@@ -10,12 +10,16 @@ import java.util.UUID
 
 /** Bound audio host. Messenger provides Binder caller UID and client-death tracking. */
 class AudioEngineService : Service() {
+    companion object {
+        const val ACTION_EXTERNAL_LIVE_START = "org.agentos.audio.EXTERNAL_LIVE_START"
+        const val ACTION_EXTERNAL_LIVE_STOP = "org.agentos.audio.EXTERNAL_LIVE_STOP"
+    }
     private val main = Handler(Looper.getMainLooper())
     private val clients = mutableMapOf<IBinder, Pair<String,IBinder.DeathRecipient>>()
     private val runtime = AudioRuntime(clock={SystemClock.elapsedRealtime()}) { request ->
         when (request.purpose) {
             "LIVE_TALK" -> when (request.profileId) {
-                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
+                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request, geminiLiveConfig(config))
                 AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
                 else -> throw AudioFailure("UNSUPPORTED_PROFILE", "Choose a Live Talk provider")
             }
@@ -25,6 +29,7 @@ class AudioEngineService : Service() {
             else -> if (request.profileId == "fal-whisper") WhisperDictationDriver(this, request) else ZipformerDriver(this, request)
         }
     }
+    private var externalLiveForeground = false
     private val dictationResolver by lazy { DictationResolver(this) }
     private class PendingRead(val operation: EngineConfig.Control,var failure: AudioFailure?=null)
     /** Connections that asked for the bilingual voice to stay loaded. */
@@ -32,7 +37,7 @@ class AudioEngineService : Service() {
     private val pendingReads=mutableMapOf<IBinder,MutableSet<PendingRead>>()
     private var speechSession: String?=null
     private var config: JSONObject? = null
-    private val hostClosed = object : android.content.BroadcastReceiver() { override fun onReceive(context: android.content.Context, intent: Intent) { if(intent.action=="org.agentos.audio.STOP_PLAYBACK")runtime.revoke("canceled")else closeHostSessions() } }
+    private val hostClosed = object : android.content.BroadcastReceiver() { override fun onReceive(context: android.content.Context, intent: Intent) { if(intent.action=="org.agentos.audio.STOP_PLAYBACK"){runtime.revoke("canceled");ExternalLiveCoordinator.close(JSONObject())}else closeHostSessions() } }
     private lateinit var cli: AudioSocket
     private lateinit var configuration: EngineConfig
     private val endpoint = Messenger(Handler(Looper.getMainLooper()) { message -> receive(message); true })
@@ -58,9 +63,9 @@ class AudioEngineService : Service() {
             for(key in listOf("systemRevision","enabled","audioEnabled","apps","textTranslationConfigured"))next.put(key,current.opt(key) ?: JSONObject.NULL)
         }
         config=next
-        if(!next.optBoolean("enabled") || !next.optBoolean("audioEnabled"))runtime.revoke("POLICY_REVOKED")
+        if(!next.optBoolean("enabled") || !next.optBoolean("audioEnabled")){runtime.revoke("POLICY_REVOKED");ExternalLiveCoordinator.close(JSONObject())}
         if(next.optJSONObject("fal")?.optBoolean("configured")!=true)runtime.revokeProfiles(AudioProfiles.fal,"PROVIDER_REMOVED")
-        if(!geminiConfigured(next))runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED")
+        if(!geminiConfigured(next)){runtime.revokeProfiles(setOf(AudioProfiles.LIVE_GEMINI),"PROVIDER_REMOVED");ExternalLiveCoordinator.close(JSONObject())}
         for((binder,value) in clients.toMap()) {
             val uid=value.first.substringBefore(':').toInt()
             if(!allowedConfig(uid)) {
@@ -76,6 +81,15 @@ class AudioEngineService : Service() {
 
     private fun geminiConfigured(snapshot: JSONObject?): Boolean =
         snapshot?.optJSONObject("live")?.optJSONObject("gemini")?.optBoolean("configured") == true
+    private fun geminiLiveConfig(snapshot: JSONObject?): GeminiLiveConfig {
+        val g = snapshot?.optJSONObject("live")?.optJSONObject("gemini")
+        return GeminiLiveConfig(
+            model = g?.optString("model", GeminiLiveProtocol.DEFAULT_MODEL)?.ifBlank { GeminiLiveProtocol.DEFAULT_MODEL } ?: GeminiLiveProtocol.DEFAULT_MODEL,
+            voice = g?.optString("voice", GeminiLiveProtocol.DEFAULT_VOICE) ?: GeminiLiveProtocol.DEFAULT_VOICE,
+            proactive = g?.optBoolean("proactive", true) ?: true,
+            clearSpeech = g?.optBoolean("clearSpeech", true) ?: true,
+        )
+    }
     private fun cancelPendingReads(binder: IBinder,code: String) {
         pendingReads[binder]?.forEach { pending ->
             if(pending.failure==null)pending.failure=AudioFailure(code,"Audio configuration is no longer valid")
@@ -83,7 +97,19 @@ class AudioEngineService : Service() {
         }
     }
     fun closeHostSessions() { for((_, value) in clients) if(value.first.startsWith("0:") || value.first.startsWith("2000:")) runtime.disconnect(value.first) }
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_EXTERNAL_LIVE_START -> {
+                externalLiveForeground = true
+                showPlaybackNotification("Taku Live · Glasses", microphone = false)
+            }
+            ACTION_EXTERNAL_LIVE_STOP -> {
+                externalLiveForeground = false
+                if (speechSession == null) stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        }
+        return START_NOT_STICKY
+    }
     override fun onBind(intent: Intent): IBinder = endpoint.binder
     private fun trusted(uid: Int): Boolean = uid == 0 || uid == 2000 || uid == 1000 || packageManager.checkSignatures(uid,applicationInfo.uid) == PackageManager.SIGNATURE_MATCH
     private fun allowedConfig(uid: Int,snapshot: JSONObject?=config): Boolean {
@@ -184,7 +210,7 @@ class AudioEngineService : Service() {
                     if(purpose=="SPEAK" || media || purpose=="LIVE_TALK")showPlaybackNotification(if(purpose=="LIVE_TALK")"Taku Live Talk" else if(call)"Taku is translating this call in both directions" else if(media)"Taku is translating video audio" else if(request.interruptible)"Taku is reading and listening for interruptions"else "Taku is reading",call || request.interruptible || purpose=="LIVE_TALK")
                     val id=try {runtime.open(owner,request,{ event -> main.post {
                         send(reply,event.json())
-                        if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;stopForeground(STOP_FOREGROUND_REMOVE)}
+                        if(event.type=="Closed" && speechSession==event.sessionId){speechSession=null;if(!externalLiveForeground)stopForeground(STOP_FOREGROUND_REMOVE)}
                     } },params.optString("requestKey"),resolved?.metadata)}catch(e: Exception){if(speechSession==null)stopForeground(STOP_FOREGROUND_REMOVE);throw e}
                     if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
                     sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name)
@@ -392,5 +418,5 @@ class AudioEngineService : Service() {
         releaseVoice(binder)
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
     }
-    override fun onDestroy() { unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect); super.onDestroy() }
+    override fun onDestroy() { ExternalLiveCoordinator.close(JSONObject()); unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect); super.onDestroy() }
 }

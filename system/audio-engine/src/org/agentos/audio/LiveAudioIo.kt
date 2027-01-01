@@ -33,6 +33,27 @@ internal open class LiveOutputTurn(val id: String, val inputId: String?) {
     var endFrame = 0L
 }
 
+/** Abstraction over phone mic/speaker AEC ([LiveAudioIo]) and external wearable PCM ([ExternalLiveIo]). */
+internal interface LiveIo {
+    val active: Boolean
+    val outputs: ArrayDeque<LiveOutputTurn>
+    val speaking: Boolean
+    val capturedFrames: Long
+    val uploadedFrames: Long
+    val playbackFrames: Long
+    fun start()
+    fun resumeClock()
+    fun resetVoice()
+    fun capture()
+    fun setSpeech(active: Boolean)
+    fun enqueue(turn: LiveOutputTurn, bytes: ByteArray)
+    fun play()
+    fun stopPlayback(state: String, current: LiveOutputTurn?)
+    fun stopNow()
+    fun clear()
+    fun release(): Boolean
+}
+
 /**
  * Communication route, echo-cancelled capture, local voice activity and paced playback for one
  * Live Talk lease. Every method except [stopNow] runs on the owning driver's worker thread.
@@ -43,7 +64,7 @@ internal class LiveAudioIo(
     private val stopped: AtomicBoolean,
     private val allowed: () -> Boolean,
     private val listener: Listener,
-) {
+) : LiveIo {
     interface Listener {
         fun emit(event: LiveAudioEvent)
         fun level(level: Float, frames: Int)
@@ -77,34 +98,34 @@ internal class LiveAudioIo(
     private var focusOwned = false
     private var deviceListenerAdded = false
 
-    val outputs = ArrayDeque<LiveOutputTurn>()
+    override val outputs = ArrayDeque<LiveOutputTurn>()
     private val pcm = ArrayDeque<PcmChunk>()
     private var queuedBytes = 0
     private var writtenFrames = 0L
     private var backlogSince = 0L
     private val captureBuffer = ByteArray(1280)
-    var speaking = false
+    override var speaking = false
         private set
     private var voicedFrames = 0
     private var quietFrames = 0
     private var noiseRms = 100.0
     private var lastCapture = 0L
     private var lastHealthCheck = 0L
-    var capturedFrames = 0L
+    override var capturedFrames = 0L
         private set
-    var uploadedFrames = 0L
+    override var uploadedFrames = 0L
         private set
-    var playbackFrames = 0L
+    override var playbackFrames = 0L
         private set
     private var meterFrames = 0
     private var meterSquares = 0.0
 
     private class PcmChunk(val turn: LiveOutputTurn, val bytes: ByteArray, var offset: Int = 0)
 
-    val active get() = recorder != null
+    override val active get() = recorder != null
 
     /** Stops capture and output from any thread without waiting for the worker. */
-    fun stopNow() {
+    override fun stopNow() {
         if(!lock.tryLock()) return
         try {
             runCatching { recorder?.stop() }
@@ -112,7 +133,7 @@ internal class LiveAudioIo(
         } finally { lock.unlock() }
     }
 
-    fun start() {
+    override fun start() {
         if(!AcousticEchoCanceler.isAvailable()) throw AudioFailure("AEC_UNAVAILABLE", "This device cannot enable echo cancellation")
         oldMode = manager.mode; oldDevice = manager.communicationDevice
         if(oldMode == AudioManager.MODE_IN_CALL || oldMode == AudioManager.MODE_IN_COMMUNICATION)
@@ -158,13 +179,13 @@ internal class LiveAudioIo(
     }
 
     /** Restarts the capture stall clock after the worker intentionally paused capture (reconnect). */
-    fun resumeClock() {
+    override fun resumeClock() {
         lastCapture = SystemClock.elapsedRealtime(); lastHealthCheck = lastCapture
     }
 
-    fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
+    override fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
 
-    fun capture() {
+    override fun capture() {
         val capture = recorder ?: return
         val now = SystemClock.elapsedRealtime()
         if(now - lastCapture > 250) throw AudioFailure("QUEUE_BACKLOG", "Live capture processing stalled")
@@ -217,14 +238,14 @@ internal class LiveAudioIo(
         else if(speaking && quietFrames >= 9600 && listener.localSpeechMayEnd()) setSpeech(false)
     }
 
-    fun setSpeech(active: Boolean) {
+    override fun setSpeech(active: Boolean) {
         if(speaking == active) return
         speaking = active
         listener.emit(LiveAudioEvent.Speech(active))
         listener.speechChanged(active)
     }
 
-    fun enqueue(turn: LiveOutputTurn, bytes: ByteArray) {
+    override fun enqueue(turn: LiveOutputTurn, bytes: ByteArray) {
         if(bytes.size % 2 != 0) throw AudioFailure("PROVIDER_PROTOCOL_ERROR", "Live PCM is not aligned")
         val track = player ?: throw AudioFailure("PLAYBACK_FAILED", "Live output is unavailable")
         val pending = queuedBytes + (writtenFrames - playedFrames(track)).coerceAtLeast(0) * 2
@@ -237,7 +258,7 @@ internal class LiveAudioIo(
 
     private fun playedFrames(track: AudioTrack): Long = track.playbackHeadPosition.toLong() and 0xffffffffL
 
-    fun play() {
+    override fun play() {
         if(!allowed()) return
         val track = player ?: return
         val chunk = pcm.peekFirst()
@@ -282,7 +303,7 @@ internal class LiveAudioIo(
     }
 
     /** Drops queued audio; only turns that were audibly speaking report the [state]. */
-    fun stopPlayback(state: String, current: LiveOutputTurn?) {
+    override fun stopPlayback(state: String, current: LiveOutputTurn?) {
         val track = player
         if(outputs.isNotEmpty()) Log.i("AudioLive", "playbackStop monotonicMs=${SystemClock.elapsedRealtime()} state=$state playedFrames=${track?.let { playedFrames(it) } ?: 0} queuedBytes=$queuedBytes")
         if(track != null) lock.withLock { track.pause(); track.flush() }
@@ -298,9 +319,9 @@ internal class LiveAudioIo(
         outputs.clear()
     }
 
-    fun clear() { pcm.clear(); outputs.clear(); queuedBytes = 0 }
+    override fun clear() { pcm.clear(); outputs.clear(); queuedBytes = 0 }
 
-    fun release(): Boolean = lock.withLock {
+    override fun release(): Boolean = lock.withLock {
         var restored = true
         recorder?.let { capture ->
             runCatching { capture.stop() }

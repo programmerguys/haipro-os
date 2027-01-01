@@ -22,7 +22,16 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** One lease and one worker own capture, playback and the provider conversation. */
-internal class GeminiLiveDriver(context: Context, request: AudioRequest) : AudioDriver {
+internal class GeminiLiveDriver(
+    context: Context,
+    request: AudioRequest,
+    private val liveConfig: GeminiLiveConfig = GeminiLiveConfig(),
+    private val ioFactory: (AtomicReference<String?>, AtomicBoolean, () -> Boolean, LiveAudioIo.Listener) -> LiveIo =
+        { failure, stopped, allowed, listener -> LiveAudioIo(context, failure, stopped, allowed, listener) },
+    private val onVideoFrameReceived: ((source: String, data: String) -> Unit)? = null,
+    private val onSetupReady: ((model: String, voice: String, proactivity: GeminiProactivity) -> Unit)? = null,
+    private val deferTakuAgentTool: Boolean = true,
+) : AudioDriver {
     private sealed interface Work {
         data class Open(val generation: Long, val socket: WebSocket) : Work
         data class Message(val generation: Long, val json: String) : Work
@@ -30,6 +39,10 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         data object MuteChanged : Work
         /** The provider refused a resumption handle before setup completed; reconnect fresh with history. */
         data class ResumeRejected(val generation: Long) : Work
+        /** The provider rejected proactive audio/video on setup (code 1007); retry stepped down. */
+        data class ProactivityFallback(val generation: Long, val reason: String) : Work
+        /** The provider rejected setup.historyConfig (code 1007); retry without it while keeping proactivity. */
+        data class HistoryConfigFallback(val generation: Long, val reason: String) : Work
     }
     private data class InputTurn(val id: String, val text: StringBuilder = StringBuilder(), var final: Boolean = false,
         var captureEnded: Boolean = false)
@@ -47,12 +60,15 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     private val calls = ConcurrentHashMap<String, ToolCall>()
     private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
-    private val io: LiveAudioIo = LiveAudioIo(context, failure, stopped, ::captureAllowed, object : LiveAudioIo.Listener {
+    private val io: LiveIo = ioFactory(failure, stopped, ::captureAllowed, object : LiveAudioIo.Listener {
         override fun emit(event: LiveAudioEvent) = this@GeminiLiveDriver.emit(event)
         override fun level(level: Float, frames: Int) = sink.level(level, frames)
-        override fun upload(bytes: ByteArray, count: Int) = send(JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject()
-            .put("mimeType", "audio/pcm;rate=16000")
-            .put("data", Base64.encodeToString(bytes, 0, count, Base64.NO_WRAP)))))
+        override fun upload(bytes: ByteArray, count: Int): Boolean {
+            if (!connected || muted.get() || stopped.get() || connectionGeneration != generation.get()) return false
+            return send(JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject()
+                .put("mimeType", "audio/pcm;rate=16000")
+                .put("data", Base64.encodeToString(bytes, 0, count, Base64.NO_WRAP)))))
+        }
         override fun localSpeechStarted() {
             if(input?.final != false || input?.captureEnded == true) newInput()
             io.stopPlayback("interrupted", output)
@@ -65,6 +81,10 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         }
         override fun remember(turn: LiveOutputTurn) = this@GeminiLiveDriver.remember("model", turn.text.toString())
     })
+    private var proactivityMode: GeminiProactivity =
+        if (liveConfig.proactive) GeminiProactivity.AUDIO_AND_VIDEO else GeminiProactivity.NONE
+    private var proactivityFallbacks = 0
+    private var includeHistoryConfig = !liveConfig.normalizedModel.equals("models/gemini-live-1", ignoreCase = true)
     @Volatile private var socket: WebSocket? = null
     @Volatile private var credential: EngineConfig.Control? = null
     /** Written only by the worker; read by [live] to reject commands before the provider is ready. */
@@ -220,6 +240,14 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 }
                 if(!stopped.get() && current == generation.get()) {
                     val invalidKey = code == 1007 && reason.startsWith("API key not valid", ignoreCase = true)
+                    if (code == 1007 && !connected && !invalidKey && includeHistoryConfig && reason.contains("history_config", ignoreCase = true)) {
+                        offer(Work.HistoryConfigFallback(current, reason))
+                        return
+                    }
+                    if (code == 1007 && !connected && !invalidKey && reason.contains("proactiv", ignoreCase = true) && proactivityMode != GeminiProactivity.NONE && proactivityFallbacks < 2) {
+                        offer(Work.ProactivityFallback(current, reason))
+                        return
+                    }
                     failure.compareAndSet(null, if(invalidKey) "PROVIDER_AUTH_FAILED" else "NETWORK_FAILED")
                 }
             }
@@ -242,7 +270,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         when(item) {
             is Work.Open -> if(item.generation == generation.get()) {
                 socket = item.socket
-                send(JSONObject().put("setup", GeminiLiveProtocol.setup(instructions, resumptionHandle)))
+                send(JSONObject().put("setup", GeminiLiveProtocol.setup(instructions, resumptionHandle, liveConfig, proactivityMode, includeHistoryConfig)))
             }
             is Work.Message -> {
                 incomingBytes.addAndGet(-item.json.length)
@@ -252,6 +280,24 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             is Work.ResumeRejected -> if(item.generation == generation.get() && !connected) {
                 Log.i("AudioLive", "resume rejected monotonicMs=${SystemClock.elapsedRealtime()}; reconnecting with history")
                 resumptionHandle = null
+                generation.incrementAndGet()
+                socket?.cancel(); socket = null
+                openConnection()
+            }
+            is Work.HistoryConfigFallback -> if(item.generation == generation.get() && !connected) {
+                includeHistoryConfig = false
+                Log.i("AudioLive", "historyConfig unsupported for model=${liveConfig.model}; retrying without historyConfig")
+                generation.incrementAndGet()
+                socket?.cancel(); socket = null
+                openConnection()
+            }
+            is Work.ProactivityFallback -> if(item.generation == generation.get() && !connected) {
+                proactivityFallbacks++
+                proactivityMode = when (proactivityMode) {
+                    GeminiProactivity.AUDIO_AND_VIDEO -> GeminiProactivity.AUDIO_ONLY
+                    else -> GeminiProactivity.NONE
+                }
+                Log.i("AudioLive", "proactivity fallback to=$proactivityMode model=${liveConfig.model} reason=${item.reason.take(120)}")
                 generation.incrementAndGet()
                 socket?.cancel(); socket = null
                 openConnection()
@@ -298,14 +344,15 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         }
         if(message.has("setupComplete")) {
             if(connected) return
-            // A resumed session already holds the conversation; a fresh one is seeded once with the history.
-            if(!resumedConnection) GeminiLiveProtocol.initialHistory(history)?.let(::send)
+            // A resumed session already holds the conversation; a fresh one is seeded once with the history when supported.
+            if(!resumedConnection && includeHistoryConfig) GeminiLiveProtocol.initialHistory(history)?.let(::send)
             synchronized(frames) { frames.reset() }
             if(!io.active) io.start()
             if(!captureAllowed()) return
             connected = true; connectDeadline = 0
             io.resumeClock()
             if(!announced) { announced = true; sink.ready() }
+            onSetupReady?.invoke(liveConfig.model, liveConfig.voice, proactivityMode)
             if(resuming) resuming = false else sink.live(LiveAudioEvent.Mic(false))
         }
         if(!connected || muted.get()) return
@@ -375,7 +422,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 if(calls.size >= 64) throw AudioFailure("QUEUE_BACKLOG", "Live tool history exceeds capacity")
                 val call = ToolCall(parsed.id, turn.id, parsed.action, parsed.text, parsed.name, parsed.arguments.toString())
                 calls[parsed.id] = call
-                if(parsed.name == GeminiLiveProtocol.TAKU_AGENT) deliverTools()
+                if(deferTakuAgentTool && parsed.name == GeminiLiveProtocol.TAKU_AGENT) deliverTools()
                 else {
                     // NON_BLOCKING dispatch: the app hands it off and answers at once; the call keeps going.
                     call.delivered = true
@@ -414,7 +461,10 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 emit(LiveAudioEvent.TaskResult(command.offerId, sent))
             }
             is LiveAudioCommand.ToolResult -> calls[command.callId]?.let { sendToolResult(it, JSONObject(command.result)) }
-            is LiveAudioCommand.VideoFrame -> send(GeminiLiveProtocol.videoFrame(command))
+            is LiveAudioCommand.VideoFrame -> {
+                onVideoFrameReceived?.invoke(command.source, command.data)
+                send(GeminiLiveProtocol.videoFrame(command))
+            }
             is LiveAudioCommand.Mute -> Unit
         }
     }

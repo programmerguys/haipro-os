@@ -22,15 +22,19 @@ fun main() {
     check(AudioRequest("LIVE_TALK", profileId = AudioProfiles.LIVE_GROK).profileId == "fal-grok")
     check(AudioRequest("LIVE_TALK").instructions.isEmpty())
 
-    // Setup: a fresh session asks for resumption handles; nothing else is optional.
+    // Setup: a fresh session defaults to gemini-live-1 + Zephyr + proactive audio/video + clear Mandarin speech.
     val fresh = GeminiLiveProtocol.setup()
-    check(fresh.getString("model") == "models/gemini-4-live")
+    check(fresh.getString("model") == "models/gemini-live-1")
     check(GeminiLiveProtocol.URL == "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
     check(fresh.getJSONObject("contextWindowCompression").getJSONObject("slidingWindow").length() == 0)
     check(fresh.getJSONObject("sessionResumption").length() == 0) { "a fresh session sends an empty sessionResumption" }
     check(fresh.getJSONObject("inputAudioTranscription").length() == 0 && fresh.getJSONObject("outputAudioTranscription").length() == 0)
-    check(fresh.getJSONObject("historyConfig").getBoolean("initialHistoryInClientContent"))
-    check(fresh.getJSONObject("generationConfig").getJSONArray("responseModalities").getString(0) == "AUDIO")
+    check(!fresh.has("historyConfig")) { "gemini-live-1 rejects setup.historyConfig" }
+    val freshGen = fresh.getJSONObject("generationConfig")
+    check(freshGen.getJSONArray("responseModalities").getString(0) == "AUDIO")
+    check(freshGen.getJSONObject("speechConfig").getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig").getString("voiceName") == "Zephyr")
+    val freshProactivity = fresh.getJSONObject("proactivity")
+    check(freshProactivity.getBoolean("proactiveAudio") && freshProactivity.getBoolean("proactiveVideo"))
     check(fresh.getJSONObject("realtimeInputConfig").getString("activityHandling") == "START_OF_ACTIVITY_INTERRUPTS")
     val declarations = fresh.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
     val names = List(declarations.length()) { declarations.getJSONObject(it).getString("name") }
@@ -42,6 +46,21 @@ fun main() {
     }
     val baseText = fresh.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
     check("Personal context" !in baseText)
+    check("海哥" in baseText && "Proactive observation" in baseText && "Speech clarity" in baseText)
+
+    // Explicit overrides and proactivity fallback modes.
+    val custom = GeminiLiveProtocol.setup(
+        config = GeminiLiveConfig(model = "gemini-4-live", voice = "Kore", proactive = false, clearSpeech = false),
+    )
+    check(custom.getString("model") == "models/gemini-4-live")
+    check(custom.getJSONObject("historyConfig").getBoolean("initialHistoryInClientContent"))
+    check(custom.getJSONObject("generationConfig").getJSONObject("speechConfig")
+        .getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig").getString("voiceName") == "Kore")
+    check(!custom.has("proactivity"))
+    val customText = custom.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
+    check("Proactive observation" !in customText && "Speech clarity" !in customText)
+    val audioOnly = GeminiLiveProtocol.setup(proactivity = GeminiProactivity.AUDIO_ONLY)
+    check(audioOnly.getJSONObject("proactivity").getBoolean("proactiveAudio") && !audioOnly.getJSONObject("proactivity").has("proactiveVideo"))
 
     // Resumed: the handle goes into sessionResumption; personal context lands in the system instruction, bounded.
     val resumed = GeminiLiveProtocol.setup("Owner prefers Chinese.\nProjects: proj_0123456789abcdef HaiPro OS", "handle-1")
@@ -131,5 +150,5 @@ fun main() {
     check(response.getJSONObject("response").getString("scheduling") == "WHEN_IDLE")
     check(response.getJSONObject("response").getJSONObject("result").getString("state") == "accepted")
 
-    println("PASS GeminiLiveProtocolTest: Live 4 setup (sliding window, resumption, transcription, initial history, NON_BLOCKING tools, personal context), video frames ≤1 fps and ≤256 KB, tool calls and responses, default provider gemini-live")
+    println("PASS GeminiLiveProtocolTest: gemini-live-1 + Zephyr + proactivity + clearSpeech + anti-nickname, sliding window, resumption, transcription, initial history, NON_BLOCKING tools, video frames ≤1 fps and ≤256 KB, tool calls and responses, default provider gemini-live")
 }

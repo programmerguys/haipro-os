@@ -48,7 +48,7 @@ class KokoroDriver(private val context: Context,private val request: AudioReques
                 val rate=synthesizer.sampleRate
                 val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
                 focus=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attributes)
-                    .setOnAudioFocusChangeListener({ change -> if(change<0 && !canceled.get())sink.failed("AUDIO_FOCUS_LOST") },Handler(Looper.getMainLooper())).build()
+                    .setOnAudioFocusChangeListener({ change -> if((change==AudioManager.AUDIOFOCUS_LOSS||change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) && !canceled.get())sink.failed("AUDIO_FOCUS_LOST") },Handler(Looper.getMainLooper())).build()
                 if(manager.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED)throw AudioFailure("RESOURCE_BUSY","Playback focus is in use")
                 acquired=true
                 val track=AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(AudioFormat.Builder().setSampleRate(rate)

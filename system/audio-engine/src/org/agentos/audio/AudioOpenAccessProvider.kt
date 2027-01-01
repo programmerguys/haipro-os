@@ -24,12 +24,14 @@ class AudioOpenAccessProvider : ContentProvider() {
         return pkgs.any { pm.checkSignatures("android", it) == PackageManager.SIGNATURE_MATCH }
     }
 
-    private fun isControlGranted(ctx: Context, uid: Int): Boolean {
+    private fun isScopeGranted(ctx: Context, uid: Int, scope: String, audit: Boolean = true): Boolean {
         return try {
+            val args = JSONObject().put("uid", uid).put("scope", scope)
+            if (!audit) args.put("audit", false)
             val res = ctx.contentResolver.call(
                 Uri.parse("content://org.agentos.assistant.permissions"),
                 "check",
-                JSONObject().put("uid", uid).put("scope", "taku.control").toString(),
+                args.toString(),
                 null,
             ) ?: return false
             val raw = res.getString("result") ?: return false
@@ -40,12 +42,42 @@ class AudioOpenAccessProvider : ContentProvider() {
         }
     }
 
+    private fun isControlGranted(ctx: Context, uid: Int): Boolean = isScopeGranted(ctx, uid, "taku.control")
+
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val callerUid = Binder.getCallingUid()
         val appContext = context?.applicationContext
             ?: return envelope(JSONObject().put("ok", false).put("code", "CONFIG_UNAVAILABLE").put("message", "Voice configuration is temporarily unavailable"))
         val identity = Binder.clearCallingIdentity()
         try {
+            if (method.startsWith("live/external-")) {
+                val audit = method != "live/external-status"
+                if (!isTrustedCaller(appContext, callerUid) && !isScopeGranted(appContext, callerUid, "taku.root", audit)) {
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "External Live requires trusted caller or taku.root grant"))
+                }
+                val params = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
+                val result = when (method) {
+                    "live/external-open" -> ExternalLiveCoordinator.open(appContext, params)
+                    "live/external-inject" -> ExternalLiveCoordinator.inject(params)
+                    "live/external-close" -> ExternalLiveCoordinator.close(params)
+                    "live/external-status" -> ExternalLiveCoordinator.status()
+                    else -> throw AudioSettings.failure("UNSUPPORTED_OPERATION")
+                }
+                return envelope(JSONObject().put("ok", true).put("result", result))
+            }
+            if (method.startsWith("tts/external-")) {
+                val audit = method != "tts/external-status"
+                if (!isTrustedCaller(appContext, callerUid) && !isScopeGranted(appContext, callerUid, "taku.root", audit)) {
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "External TTS requires trusted caller or taku.root grant"))
+                }
+                val params = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
+                val result = when (method) {
+                    "tts/external-status" -> ExternalFishTts.status()
+                    "tts/external-stream" -> ExternalFishTts.openStream(callerUid, params)
+                    else -> throw AudioSettings.failure("UNSUPPORTED_OPERATION")
+                }
+                return envelope(JSONObject().put("ok", true).put("result", result))
+            }
             if (method != "settings") throw AudioSettings.failure("UNSUPPORTED_OPERATION")
             if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
             val command = AudioSettings.decode(arg)
@@ -61,7 +93,12 @@ class AudioOpenAccessProvider : ContentProvider() {
             }
             val result = AudioSettings.execute(appContext, command)
             return envelope(JSONObject().put("ok", true).put("result", result.toJson()))
+        } catch (error: AudioFailure) {
+            return envelope(JSONObject().put("ok", false).put("code", error.code).put("message", error.message))
         } catch (error: AudioSettingsFailure) {
+            return envelope(JSONObject().put("ok", false).put("code", error.code).put("message", error.message))
+        } catch (_: org.json.JSONException) {
+            val error = AudioSettings.failure("INVALID_ARGUMENT")
             return envelope(JSONObject().put("ok", false).put("code", error.code).put("message", error.message))
         } catch (_: Exception) {
             val error = AudioSettings.failure("CONFIG_UNAVAILABLE")
@@ -72,6 +109,10 @@ class AudioOpenAccessProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (mode == "r" && uri.pathSegments.size == 2 && uri.pathSegments[0] == "tts-stream") {
+            val callerUid = Binder.getCallingUid()
+            return ExternalFishTts.openPipe(uri.lastPathSegment.orEmpty(), callerUid)
+        }
         if (uri.path != "/cli/attach" || mode != "rw") {
             throw FileNotFoundException("Unsupported audio URI")
         }
