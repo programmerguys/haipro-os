@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Point
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -26,7 +27,11 @@ import io.github.colonelpanic8.freefall.control.ScreenCommandRequest
 import io.github.colonelpanic8.freefall.control.ScreenPoint
 import io.github.colonelpanic8.freefall.control.ScreenTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -42,6 +47,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.agentos.agent.home.assistant.TakuLiveApps
 import org.agentos.agent.home.assistant.TakuLiveTasks
 import org.agentos.agent.home.assistant.TakuLiveVoice
@@ -86,6 +93,8 @@ internal class AndroidSkydiveSession(
     // Main thread.
     private var voice: TakuLiveVoice? = null
     private var tasks: TakuLiveTasks? = null
+    private val studioScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var studioJob: Job? = null
     private var lastSpoken = ""
     private var lastSpokenAt = 0L
     @Volatile private var userMuted = false
@@ -187,6 +196,46 @@ internal class AndroidSkydiveSession(
         inputGeneration++
     }
 
+    private fun studioActive(): Boolean =
+        studioScope.isActive && sharing && !isMicrophoneMuted && !keyguard.isKeyguardLocked &&
+            power.isInteractive && ::peer.isInitialized && peer.connected
+
+    @Suppress("DEPRECATION")
+    private suspend fun studioCall(method: String, args: String?): JsonObject? =
+        withContext(Dispatchers.IO) {
+            val authority = "ai.taku.connect.live"
+            try {
+                if (app.packageManager.resolveContentProvider(authority, 0)?.packageName != "ai.taku.connect") {
+                    return@withContext null
+                }
+                currentCoroutineContext().ensureActive()
+                val result = app.contentResolver.call(Uri.parse("content://$authority"), method, args, null)
+                    ?.getString("result") ?: return@withContext null
+                if (result.length > 8192) return@withContext null
+                Json.parseToJsonElement(result) as? JsonObject
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    override suspend fun startScene(text: String) {
+        withContext(Dispatchers.Main.immediate) {
+            checkScreen()
+            if (!studioActive()) throw SkydiveRejected("A live voice request with screen sharing is required.")
+            if (studioJob?.isActive == true) throw SkydiveRejected("A studio request is pending. Do not retry.")
+            studioJob = studioScope.launch {
+                val receipt = LiveStudioRoute(::studioActive, ::studioCall).run(text)
+                if (studioActive()) {
+                    // Never feed untrusted provider text, IDs, or scene contents back into Live.
+                    SessionNotice.show(app, receipt.notice, SessionNotice.LONG_MS)
+                    notices.trySend("[Taku Live Studio] " + receipt.message)
+                }
+            }
+        }
+    }
+
     override suspend fun startTask(prompt: String) {
         withContext(Dispatchers.Main.immediate) {
             checkScreen()
@@ -214,6 +263,7 @@ internal class AndroidSkydiveSession(
     }
 
     fun pauseAudio() {
+        studioJob?.cancel()
         hideOverlays()
         frameFor = null
         voice?.stop()
@@ -478,6 +528,7 @@ internal class AndroidSkydiveSession(
             voice = null
             factory.speechGate.speaking = false
             factory.speechGate.onInterrupt = {}
+            studioScope.cancel()
             tasks?.close()
             tasks = null
         }

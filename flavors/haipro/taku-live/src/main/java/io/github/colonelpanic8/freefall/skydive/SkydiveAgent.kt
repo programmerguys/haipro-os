@@ -399,6 +399,11 @@ class SkydiveAgent(
                             say(action.text)
                         }
 
+                        is ScreenCommand.Scene -> {
+                            session.startScene(action.text)
+                            session.note("Taku Live Studio submission pending. Wait for [Taku Live Studio] before reporting. Never repeat the action.")
+                        }
+
                         is ScreenCommand.Task -> {
                             session.startTask(action.prompt)
                             steps += PhoneActionStep(steps.size + 1, "task", action.prompt, "ok", backend = session.backend)

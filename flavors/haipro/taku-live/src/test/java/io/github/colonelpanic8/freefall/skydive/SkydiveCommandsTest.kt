@@ -335,6 +335,10 @@ class SkydiveCommandsTest {
         assertEquals(ScreenCommand.Say("已经打开 YouTube 了。"), local.parse(json(" @FF Say  已经打开 YouTube 了。 ")))
         val prompt = "查一下 Pixel 9 的价格，\n按 USD 列出来"
         assertEquals(ScreenCommand.Task(prompt), local.parse(json("@ff task $prompt")))
+        assertEquals(ScreenCommand.Scene("锁住镜头，左手调光"), local.parse(json("@ff scene 锁住镜头，左手调光")))
+        assertEquals("@ff scene needs a single instruction", refusal("@ff scene"))
+        assertEquals("@ff scene needs a single instruction", refusal("@ff scene X\n@ff open Other"))
+        assertEquals("@ff scene is limited to 240 characters", refusal("@ff scene " + "X".repeat(241)))
         assertEquals(ScreenCommand.Look(ScreenPoint(100, 200)), local.parse(json("@ff look 100,200")))
         assertEquals(ScreenCommand.Look(ScreenPoint(100, 200)), local.parse(json("@ff look")))
         assertEquals(

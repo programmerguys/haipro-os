@@ -103,6 +103,9 @@ interface SkydiveSession {
     /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */
     suspend fun startTask(prompt: String): Unit = throw SkydiveRejected("no background agent is available")
 
+    /** Only accepts a local submission. The actual render receipt follows through [notices]. */
+    suspend fun startScene(text: String): Unit = throw SkydiveRejected("Taku Live Studio is unavailable")
+
     /** Magnify the area around [at] in the next frames the model receives. */
     fun look(at: ScreenPoint) {}
 

@@ -251,6 +251,19 @@ class SkydiveAgentTest {
         }
 
     @Test
+    fun `a replayed scene action never becomes a tap or a background task`() =
+        runTest {
+            val instruction = ready("scene-1", """"type":"computer.text","text":"@ff scene 锁住镜头，左手调光"""")
+            peer.batch(instruction)
+            peer.batch(instruction)
+            peer.batch(done)
+            agent.run("studio") {}
+            assertEquals(listOf("锁住镜头，左手调光"), peer.scenes)
+            assertTrue(peer.inputs.isEmpty())
+            assertTrue(peer.tasks.isEmpty())
+        }
+
+    @Test
     fun `a task goes to the background and its answer comes back without voiding input`() =
         runTest {
             peer.batch(ready("task", """"type":"computer.text","text":"@ff task 查一下明天上海的天气""""))
@@ -309,6 +322,10 @@ class SkydiveAgentTest {
         val said = mutableListOf<String>()
         val opened = mutableListOf<String>()
         val tasks = mutableListOf<String>()
+        val scenes = mutableListOf<String>()
+        override suspend fun startScene(text: String) {
+            scenes += text
+        }
         val looks = mutableListOf<ScreenPoint>()
         val notes = mutableListOf<String>()
         var speechProblem: String? = null

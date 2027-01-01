@@ -45,6 +45,7 @@ Commands:
   proxy                          connect stdin/stdout (ssh ProxyCommand) or -listen 127.0.0.1:PORT
                                  to a machine's tcp:// target, e.g.
                                  ssh -o ProxyCommand="haipro-connect proxy -machine pixel9 -target ssh" root@pixel9
+  http                           send a DPoP-authenticated HTTP request to a machine's http:// target
 
 Every command takes -dir (default ~/.haipro-connect or $HAIPRO_CONNECT_DIR).
 `
@@ -70,6 +71,8 @@ func main() {
 		err = status(os.Args[2:])
 	case "proxy", "dial":
 		err = proxy(os.Args[2:])
+	case "http":
+		err = httpCmd(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:

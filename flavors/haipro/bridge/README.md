@@ -587,7 +587,7 @@ adb shell content call --uri $URI --method sessions/read --arg '{"scope":"remote
 
 ## 统一屏幕工作台：Mac 屏幕（`screen.*`）
 
-手机的 Unified Screen Hub 用同一套 `screen/*` 协议操作「手机后台屏」（`local:bg`）和开启了 `screen.*` 的 Mac（`remote:<节点ID>`）。Mac 端只在 macOS 上可用，全部是固定绝对路径的无 shell 调用：`screencapture` + `sips` 截主屏并缩放压缩成 JPEG（自动降宽/降质直到一份签名应答 ≤ 64 KiB），System Events（`osascript -l JavaScript`）读前台应用的辅助功能 UI 树，CoreGraphics 事件做点击/输入/按键/滚轮，`open -a`/`open -b` 启动应用。
+手机的 Unified Screen Hub 用同一套 `screen/*` 协议操作「手机后台屏」（`local:bg`）和开启了 `screen.*` 的 Mac（`remote:<节点ID>`）。Mac 默认直接调用 `screencapture` 截主屏，System Events 读取前台应用的辅助功能 UI 树，CoreGraphics 处理点击、输入、按键和滚轮。也可以让独立的 Taku Connect.app 负责这些操作。两种模式都保留原桥的签名、任务白名单、坐标校验、`open` 启动应用及 `sips` 压缩逻辑，单次签名应答仍限制在 64 KiB 内。
 
 ### 1. 启用
 
@@ -598,8 +598,22 @@ python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
 ```
 
 - 每个任务都要在 `--tasks` 里显式开启；只想「看」就只开 `screen.info,screen.screenshot`。`screen.info` 只报告已开启的操作。
-- 在「系统设置 → 隐私与安全性」给运行桥接服务的程序（终端或 LaunchAgent 用的 Python）授予**屏幕录制**（截图）和**辅助功能**（UI 树与输入）。缺权限时调用返回 `403 SCREEN_PERMISSION_REQUIRED`，不会静默失败。非 macOS 启用会拒绝启动（`SCREEN_REQUIRES_MACOS`）。
+- 在「系统设置 → 隐私与安全性」给实际执行操作的程序授予屏幕录制（截图）和辅助功能（UI 树与输入）权限。默认模式下是运行桥接服务的程序，独立模式下是 Taku Connect.app。缺权限时调用返回 `SCREEN_PERMISSION_REQUIRED`。
 - 坐标：归一化 `x`,`y`（0..1，默认），或 `space:"screen"` 的整数点坐标（`screen.info` 的 `width`/`height`，单位为点，不是像素）。输入校验与手机端相同：`text` ≤ 2000 且不含控制字符，`key` 取白名单（字母/数字必须带 `modifiers`），`app` 不能以 `-` 开头、不能含 `/` 或 `..`。同一时间只执行一个屏幕操作。
+
+#### 可选的 Taku Connect.app 屏幕后端
+
+把 `taku_connect_screen.py` 和 `haipro-node-bridge.py` 放在同一个目录。在启动桥之前执行以下命令。使用 LaunchAgent 时，在该任务的 `EnvironmentVariables` 中填入展开后的绝对路径，再重新加载任务。无需调整手机配对或桥接端口。
+
+```bash
+export TAKU_CONNECT_HOST_SOCKET="$HOME/.local/share/taku-connect-host/host.sock"
+"/Applications/Taku Connect.app/Contents/MacOS/taku-connect-host" ctl health
+"/Applications/Taku Connect.app/Contents/MacOS/taku-connect-host" ctl screen '{"action":"info"}'
+```
+
+桥通过同一用户的私有 Unix 套接字向 `/v1/screen/action` 发送 JSON。套接字与所在目录应分别设为 `0600`、`0700`。主屏取索引 0 的主显示器，坐标以点为单位。截图需要 Host 支持 `screenshot` 返回 PNG，UI 树需要 `snapshot`。仅 `info` 成功无法验证这两项或输入权限。
+
+套接字缺失、对端用户不符或连接失败时返回 `SCREEN_HOST_UNAVAILABLE`。超时返回 `SCREEN_TIMEOUT`，响应损坏时可能返回 `SCREEN_HOST_INVALID_REPLY`。操作没有收到有效回执时不要直接重发，先检查界面结果。桥不会自动重试或切回本地输入。若需切回原后端，清除该环境变量并重启桥，保留原先所需的系统权限。Android 屏幕分支不读取这项配置。
 
 ### 2. 手机端配置与调用
 

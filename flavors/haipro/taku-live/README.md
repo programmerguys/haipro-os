@@ -8,6 +8,12 @@
 
 普通操作面板可在投屏中查看。显示设备码和登录错误的独立窗口始终禁止捕获，出现这类提示时请在手机上完成或取消登录。屏幕共享期间返回面板会暂停采集，投屏和服务端的画面共享是两条独立路径。
 
+## 实时摄影棚
+
+在已配对的 Mac 上打开 Taku Connect Mesh，点击手机旁的 Taku Live。手机从 Taku Connect 的添加设备页进入 Taku Live Studio，点选对应 Mac。手机默认使用双手触控，左手运镜、右手调光。相机是独立的可选模式。只有用户主动开始 Taku Live 语音并共享画面后，系统助手才会接受针对当前摄影棚的明确语音请求。
+
+当前源树的本机指令为 `@ff scene TEXT`。Pixel 上沿用 widget24 的系统版本使用 `@taku scene TEXT`，也兼容该指令。示例为「锁住镜头，左手改成调光」。系统只向已连接且位于前台的 `content://ai.taku.connect.live` 提交一次 instruction，先读 status 取得 sessionId，再按同一会话、同一 lastId 等待 rendered。失去前台、权限或超时未确认时，不能自动重复写入或改用普通任务执行。这个入口不允许开启摄像头、创建新连接、批准建议或授予权限。
+
 ## 组成与来源
 
 - [Freefall 0.4.2](https://github.com/colonelpanic8/freefall/tree/v0.4.2/android) 的 Android 源码来自提交 `24083cf351b5c012816385c0f5b19f597507ca50`，Copyright (c) 2026 Ivan Malison。[MIT 许可](src/main/assets/FREEFALL-LICENSE.txt)随系统组件分发。保留上游 Kotlin 命名空间以便比较升级。仅编译库源码、资源及测试，没有上游的 Application、桌面图标、独立安装包、Shizuku 进程、Portal 服务或独立的应用悬浮窗权限。原版画笔、文字标注和手势反馈接入本机已授权的屏幕服务。通过系统助手的 WorkingGlowOverlay 显示边缘光环。

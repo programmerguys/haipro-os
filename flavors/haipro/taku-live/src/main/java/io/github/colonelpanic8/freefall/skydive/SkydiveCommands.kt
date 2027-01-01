@@ -53,6 +53,9 @@ internal sealed interface ScreenCommand {
         val text: String,
     ) : ScreenCommand
 
+    /** A change to the user's foreground Taku Live Studio session only. */
+    data class Scene(val text: String) : ScreenCommand
+
     /** Hand work that needs no screen to the phone's own background agent. */
     data class Task(
         val prompt: String,
@@ -274,6 +277,13 @@ internal class SkydiveCommands(
         return when (verb) {
             "open" -> ScreenCommand.Open(argument(80, "@ff open needs an app name"))
             "say" -> ScreenCommand.Say(argument(1_000, "@ff say needs the words to speak"))
+            "scene" -> {
+                val text = argument(240, "@ff scene needs a single instruction")
+                if (text.any { it.isISOControl() } || text.contains("@ff", ignoreCase = true)) {
+                    throw SkydiveRejected("@ff scene needs a single instruction")
+                }
+                ScreenCommand.Scene(text)
+            }
             "task" -> ScreenCommand.Task(argument(ScreenPrimitives.MAX_TEXT, "@ff task needs a prompt"))
             "look" -> {
                 if (rest.isNotEmpty()) {

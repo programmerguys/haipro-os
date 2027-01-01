@@ -22,6 +22,7 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
   <queries>
+    <provider android:authorities="ai.taku.connect.live" />
     <intent><action android:name="android.speech.RecognitionService" /></intent>
     <package android:name="com.whatsapp" />
     <package android:name="org.lineageos.aperture" />

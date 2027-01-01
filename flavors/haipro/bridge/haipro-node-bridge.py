@@ -97,7 +97,8 @@ phone's Unified Screen Hub look at and operate this Mac's main display:
 System Events for the accessibility tree, CoreGraphics events for input and
 ``open`` for apps, all fixed absolute argv without a shell. They need the
 Screen Recording and Accessibility permissions for the process running this
-bridge and answer synchronously with a signed result like ``sessions.*``.
+bridge, or for Taku Connect when ``TAKU_CONNECT_HOST_SOCKET`` is set. They
+answer synchronously with a signed result like ``sessions.*``.
 
 The shared secret is read from ``--secret-file`` (must be owner-only) or the
 ``HAIPRO_NODE_SECRET`` environment variable. It is never logged, never sent and
@@ -3693,6 +3694,164 @@ class MacScreenBackend:
             raise BridgeError("APP_NOT_FOUND", 404)
 
 
+def _mac_screen_backend():
+    local = MacScreenBackend()
+    path = os.environ.get("TAKU_CONNECT_HOST_SOCKET")
+    if path is None:
+        return local
+    adapter = _load_sibling("taku_connect_screen")
+    if adapter is None:
+        raise BridgeError("SCREEN_HOST_UNAVAILABLE", 503)
+    return adapter.HostScreenBackend(path, local, BridgeError, SCREEN_COMMAND_TIMEOUT)
+
+
+class AndroidScreenBackend:
+    """Android display backend via system binaries (wm, screencap, uiautomator, input, monkey).
+    Every command uses a fixed absolute argv without a shell. ``runner`` and ``encoder`` are
+    injectable so the full logic is unit-testable on any host machine.
+    """
+
+    WM = "/system/bin/wm"
+    SCREENCAP = "/system/bin/screencap"
+    UIAUTOMATOR = "/system/bin/uiautomator"
+    INPUT = "/system/bin/input"
+    MONKEY = "/system/bin/monkey"
+    KEYEVENTS = {
+        "enter": "66", "escape": "111", "backspace": "67", "tab": "61",
+        "space": "62", "delete": "112", "up": "19", "down": "20",
+        "left": "21", "right": "22", "home": "3", "end": "123",
+        "pageup": "92", "pagedown": "93", "back": "4",
+    }
+
+    def __init__(self, runner=subprocess.run, encoder=None):
+        self.runner = runner
+        self.encoder = encoder
+
+    def _run(self, argv, timeout=SCREEN_COMMAND_TIMEOUT):
+        try:
+            return self.runner(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, shell=False, check=False)
+        except subprocess.TimeoutExpired:
+            raise BridgeError("SCREEN_TIMEOUT", 504)
+        except OSError:
+            raise BridgeError("SCREEN_COMMAND_FAILED", 502)
+
+    def info(self):
+        completed = self._run([self.WM, "size"])
+        if completed.returncode != 0:
+            raise BridgeError("SCREEN_UNAVAILABLE", 503)
+        text = (completed.stdout or b"").decode("utf-8", errors="replace")
+        # Prefer Override size when present, otherwise Physical size.
+        match = re.search(r"Override size:\s*(\d+)x(\d+)", text) or re.search(r"Physical size:\s*(\d+)x(\d+)", text)
+        if not match:
+            raise BridgeError("SCREEN_UNAVAILABLE", 503)
+        return {"platform": "Android", "width": int(match.group(1)), "height": int(match.group(2)), "scale": 1}
+
+    def capture(self, path):
+        completed = self._run([self.SCREENCAP, "-p", str(path)])
+        if completed.returncode != 0 or not os.path.isfile(str(path)) or os.path.getsize(str(path)) == 0:
+            raise BridgeError("SCREEN_CAPTURE_FAILED", 502)
+
+    def encode(self, source, target, width, quality):
+        if self.encoder is not None:
+            return self.encoder(source, target, int(width), int(quality))
+        try:
+            from PIL import Image  # type: ignore
+            with Image.open(str(source)) as img:
+                rgb = img.convert("RGB")
+                if rgb.width > int(width):
+                    height = max(1, int(round(rgb.height * int(width) / float(rgb.width))))
+                    rgb = rgb.resize((int(width), height))
+                rgb.save(str(target), format="JPEG", quality=max(10, min(95, int(quality))))
+            return pathlib.Path(target).read_bytes()
+        except Exception:
+            pass
+        qscale = max(2, min(31, int(round((100 - int(quality)) * 29 / 90.0 + 2))))
+        completed = self._run(["/usr/bin/ffmpeg", "-y", "-loglevel", "error", "-i", str(source),
+                               "-vf", "scale={}:-1".format(int(width)), "-q:v", str(qscale), str(target)])
+        if completed.returncode == 0 and os.path.isfile(str(target)):
+            return pathlib.Path(target).read_bytes()
+        raise BridgeError("SCREEN_ENCODE_FAILED", 502)
+
+    def snapshot(self, max_elements):
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory(prefix="haipro-ui-") as folder:
+            dump = pathlib.Path(folder) / "window.xml"
+            completed = self._run([self.UIAUTOMATOR, "dump", str(dump)])
+            if completed.returncode != 0 or not dump.is_file():
+                raise BridgeError("SCREEN_SNAPSHOT_FAILED", 502)
+            raw_xml = dump.read_bytes()
+        try:
+            root = ET.fromstring(raw_xml)
+        except ET.ParseError:
+            raise BridgeError("SCREEN_SNAPSHOT_FAILED", 502)
+        elements = []
+        app_pkg = ""
+        bounds_re = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+        for node in root.iter("node"):
+            if len(elements) >= max_elements:
+                break
+            pkg = node.attrib.get("package", "")
+            if pkg and not app_pkg:
+                app_pkg = pkg
+            entry = {"role": node.attrib.get("class", "node")}
+            text = node.attrib.get("text", "")
+            desc = node.attrib.get("content-desc", "")
+            if text:
+                entry["title"] = text
+            if desc:
+                entry["description"] = desc
+            m = bounds_re.match(node.attrib.get("bounds", ""))
+            if m:
+                x1, y1, x2, y2 = (int(v) for v in m.groups())
+                entry["x"], entry["y"], entry["w"], entry["h"] = x1, y1, max(0, x2 - x1), max(0, y2 - y1)
+            elements.append(entry)
+        return {"app": app_pkg, "window": app_pkg, "elements": elements}
+
+    def click(self, x, y, button, count):
+        argv = [self.INPUT, "tap", str(int(round(x))), str(int(round(y)))]
+        for _ in range(max(1, int(count))):
+            completed = self._run(argv)
+            if completed.returncode != 0:
+                raise BridgeError("SCREEN_COMMAND_FAILED", 502)
+
+    def type_text(self, text):
+        parts = text.split("\n")
+        for idx, part in enumerate(parts):
+            if part:
+                escaped = part.replace(" ", "%s")
+                completed = self._run([self.INPUT, "text", escaped])
+                if completed.returncode != 0:
+                    raise BridgeError("SCREEN_COMMAND_FAILED", 502)
+            if idx < len(parts) - 1:
+                self._run([self.INPUT, "keyevent", self.KEYEVENTS["enter"]])
+
+    def press(self, key, modifiers):
+        code = self.KEYEVENTS.get(key)
+        if not code:
+            raise BridgeError("INPUT_INVALID")
+        completed = self._run([self.INPUT, "keyevent", code])
+        if completed.returncode != 0:
+            raise BridgeError("SCREEN_COMMAND_FAILED", 502)
+
+    def scroll(self, dx, dy, x=None, y=None):
+        info = self.info()
+        cx = int(round(x)) if x is not None else info["width"] // 2
+        cy = int(round(y)) if y is not None else info["height"] // 2
+        step_x = max(-info["width"] // 2, min(info["width"] // 2, int(dx) * 80))
+        step_y = max(-info["height"] // 2, min(info["height"] // 2, int(dy) * 80))
+        # Positive dy scrolls down the page -> drag finger upward.
+        x2 = max(0, min(info["width"] - 1, cx - step_x))
+        y2 = max(0, min(info["height"] - 1, cy - step_y))
+        completed = self._run([self.INPUT, "swipe", str(cx), str(cy), str(x2), str(y2), "200"])
+        if completed.returncode != 0:
+            raise BridgeError("SCREEN_COMMAND_FAILED", 502)
+
+    def launch(self, app):
+        completed = self._run([self.MONKEY, "-p", app, "-c", "android.intent.category.LAUNCHER", "1"])
+        if completed.returncode != 0:
+            raise BridgeError("APP_NOT_FOUND", 404)
+
+
 class ScreenDriver:
     """screen.* over one backend: validates every input again (the phone already did), maps normalized
     coordinates to the display's points, fits screenshots into the signed answer and runs one operation at a time."""
@@ -4958,7 +5117,11 @@ def main(argv=None):
             providers = load_session_providers(args.session_providers_file) if args.session_providers_file or not sources else {}
             sessions = SessionReader(providers, sources=sources, adoptions=delegate.store if delegate is not None else None,
                                      node_id=args.node_id, node_label=args.node_label)
-        screen = ScreenDriver(MacScreenBackend()) if any(t in SCREEN_TASKS for t in tasks) else None
+        if any(t in SCREEN_TASKS for t in tasks):
+            backend = AndroidScreenBackend() if (platform.system() != "Darwin" and os.path.exists(AndroidScreenBackend.SCREENCAP)) else _mac_screen_backend()
+            screen = ScreenDriver(backend)
+        else:
+            screen = None
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
                     notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,
                     templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running,

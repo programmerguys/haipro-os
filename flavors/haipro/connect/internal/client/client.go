@@ -294,3 +294,79 @@ func (c *Client) DialTCP(ctx context.Context, machineID, target string) (*tcpbri
 		return nil, rerr
 	}
 }
+
+// HTTPResponse is the status, headers and body returned by DoHTTP.
+type HTTPResponse struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// DoHTTP sends a relayed HTTP request to a machine's http:// target through the
+// relay using DPoP session proof. A rejected cached session is replaced once.
+func (c *Client) DoHTTP(ctx context.Context, machineID, target, method, rawPath string, body []byte, extraHeaders http.Header) (*HTTPResponse, error) {
+	if !protocol.ValidMachineID(machineID) || !protocol.ValidTarget(target) {
+		return nil, errors.New("machine ID or target name invalid")
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	if rawPath == "" {
+		rawPath = "/"
+	}
+	if !strings.HasPrefix(rawPath, "/") {
+		rawPath = "/" + rawPath
+	}
+	for attempt := 0; ; attempt++ {
+		s, err := c.session(ctx, machineID, target)
+		if err != nil {
+			return nil, err
+		}
+		url := s.tunnel + rawPath
+		htu := url
+		if q := strings.IndexByte(htu, '?'); q >= 0 {
+			htu = htu[:q]
+		}
+		proof, err := crypto.SignProof(c.Key, method, htu, s.token, c.now())
+		if err != nil {
+			return nil, err
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		var rdr io.Reader
+		if len(body) > 0 {
+			rdr = bytes.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(reqCtx, method, url, rdr)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		for k, vs := range extraHeaders {
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
+		}
+		req.Header.Set("Authorization", "DPoP "+s.token)
+		req.Header.Set("DPoP", proof)
+		req.Header.Set("User-Agent", UserAgent)
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("relay unreachable: %w", err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		resp.Body.Close()
+		cancel()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			rerr := remoteError(resp.StatusCode, data)
+			if CodeOf(rerr) == protocol.CodeUnauthorized {
+				c.dropSession(machineID, target)
+				continue
+			}
+		}
+		return &HTTPResponse{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: data}, nil
+	}
+}
